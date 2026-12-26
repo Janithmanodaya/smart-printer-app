@@ -209,3 +209,24 @@ interface SavedDraftDao {
     @Query("DELETE FROM saved_drafts WHERE expiresAt <= :nowMillis")
     suspend fun deleteExpired(nowMillis: Long)
 }
+
+@Dao
+interface ErrorLogDao {
+    @Query("SELECT * FROM error_logs ORDER BY timestamp DESC LIMIT 500")
+    fun observeAll(): Flow<List<ErrorLogEntity>>
+
+    @Query("SELECT * FROM error_logs ORDER BY timestamp DESC LIMIT 500")
+    suspend fun getAll(): List<ErrorLogEntity>
+
+    @Query("SELECT COUNT(*) FROM error_logs WHERE severity = 'ERROR'")
+    fun observeErrorCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: ErrorLogEntity): Long
+
+    @Query("DELETE FROM error_logs WHERE id NOT IN (SELECT id FROM error_logs ORDER BY timestamp DESC LIMIT 500)")
+    suspend fun trimToLatest500()
+
+    @Query("DELETE FROM error_logs")
+    suspend fun clearAll()
+}

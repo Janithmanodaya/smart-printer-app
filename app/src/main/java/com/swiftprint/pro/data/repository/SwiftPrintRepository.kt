@@ -1,5 +1,6 @@
 package com.swiftprint.pro.data.repository
 
+import com.swiftprint.pro.data.db.ErrorLogEntity
 import com.swiftprint.pro.data.db.PresetEntity
 import com.swiftprint.pro.data.db.PrintHistoryEntity
 import com.swiftprint.pro.data.db.PrintJobEntity
@@ -32,6 +33,7 @@ class SwiftPrintRepository(
     private val jobDao = db.printJobDao()
     private val historyDao = db.printHistoryDao()
     private val draftDao = db.savedDraftDao()
+    private val errorLogDao = db.errorLogDao()
 
     private val _livePrinterStatuses = MutableStateFlow<Map<Long, PrinterLiveStatus>>(emptyMap())
     val livePrinterStatuses: StateFlow<Map<Long, PrinterLiveStatus>> = _livePrinterStatuses.asStateFlow()
@@ -42,6 +44,8 @@ class SwiftPrintRepository(
     val recentJobsFlow: Flow<List<PrintJobEntity>> = jobDao.observeRecentJobs()
     val historyFlow: Flow<List<PrintHistoryEntity>> = historyDao.observeAll()
     val savedDraftsFlow: Flow<List<SavedDraftEntity>> = draftDao.observeAllDrafts()
+    val errorLogsFlow: Flow<List<ErrorLogEntity>> = errorLogDao.observeAll()
+    val errorCountFlow: Flow<Int> = errorLogDao.observeErrorCount()
     val settingsFlow: Flow<BusinessSettings> = preferences.settingsFlow
 
     suspend fun ensureDefaultsSeeded() {
@@ -466,6 +470,34 @@ class SwiftPrintRepository(
             draftDao.deleteExpired(now)
         }
     }
+
+    // ---- Diagnostic & Error Log Recorder ----
+
+    suspend fun logEvent(
+        severity: String,
+        category: String,
+        title: String,
+        details: String,
+        printerName: String = "",
+        documentName: String = ""
+    ) {
+        runCatching {
+            errorLogDao.insert(
+                ErrorLogEntity(
+                    timestamp = System.currentTimeMillis(),
+                    severity = severity,
+                    category = category,
+                    title = title,
+                    details = details,
+                    printerName = printerName,
+                    documentName = documentName
+                )
+            )
+            errorLogDao.trimToLatest500()
+        }
+    }
+
+    suspend fun clearErrorLogs() = errorLogDao.clearAll()
 
     private fun startOfTodayMillis(): Long = Calendar.getInstance().apply {
         set(Calendar.HOUR_OF_DAY, 0)

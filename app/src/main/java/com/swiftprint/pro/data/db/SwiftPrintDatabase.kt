@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.swiftprint.pro.domain.ColorMode
 import com.swiftprint.pro.domain.CompressionProfile
 import com.swiftprint.pro.domain.DuplexMode
@@ -20,9 +22,10 @@ import com.swiftprint.pro.domain.WatermarkType
         PresetEntity::class,
         PrintJobEntity::class,
         PrintHistoryEntity::class,
-        SavedDraftEntity::class
+        SavedDraftEntity::class,
+        ErrorLogEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SwiftPrintDatabase : RoomDatabase() {
@@ -31,10 +34,30 @@ abstract class SwiftPrintDatabase : RoomDatabase() {
     abstract fun printJobDao(): PrintJobDao
     abstract fun printHistoryDao(): PrintHistoryDao
     abstract fun savedDraftDao(): SavedDraftDao
+    abstract fun errorLogDao(): ErrorLogDao
 
     companion object {
         @Volatile
         private var INSTANCE: SwiftPrintDatabase? = null
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `error_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `severity` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `details` TEXT NOT NULL,
+                        `printerName` TEXT NOT NULL,
+                        `documentName` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         fun getInstance(context: Context): SwiftPrintDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -43,6 +66,7 @@ abstract class SwiftPrintDatabase : RoomDatabase() {
                     SwiftPrintDatabase::class.java,
                     "swiftprint_pro.db"
                 )
+                    .addMigrations(MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

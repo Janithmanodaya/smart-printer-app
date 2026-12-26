@@ -57,7 +57,17 @@ class SwiftPrintApp : Application() {
         idCardComposer = IdCardComposer(this, documentCache)
         nsdDiscovery = NsdPrinterDiscovery(this)
         snmpClient = SnmpPrinterClient()
-        ippClient = JippPrintClient()
+        ippClient = JippPrintClient { severity, title, details, printerName ->
+            applicationScope.launch {
+                repository.logEvent(
+                    severity = severity,
+                    category = "IPP",
+                    title = title,
+                    details = details,
+                    printerName = printerName
+                )
+            }
+        }
         rawClient = RawPort9100Client()
         healthMonitor = PrinterHealthMonitor(repository, ippClient, snmpClient)
 
@@ -66,10 +76,22 @@ class SwiftPrintApp : Application() {
         applicationScope.launch {
             repository.ensureDefaultsSeeded()
             repository.purgeExpiredDrafts()
-            // Auto-migrate any printer saved on Port 9100 with AUTO_NEGOTIATE back to safe IPP Port 631
+            // Auto-heal ANY printer saved on Port 9100 (even if v1 saved it as RAW_9100) to safe IPP Port 631!
             repository.getAllPrinters().forEach { printer ->
-                if (printer.port in 9100..9109 && printer.protocolEnum() != com.swiftprint.pro.domain.PrintProtocol.RAW_9100) {
-                    repository.savePrinter(printer.copy(port = 631, ippPath = "/ipp/print"))
+                if (printer.port in 9100..9109) {
+                    val healed = printer.copy(
+                        port = 631,
+                        ippPath = "/ipp/print",
+                        protocol = com.swiftprint.pro.domain.PrintProtocol.AUTO_NEGOTIATE.name
+                    )
+                    repository.savePrinter(healed)
+                    repository.logEvent(
+                        severity = "INFO",
+                        category = "SYSTEM",
+                        title = "Auto-Repaired Port 9100 Printer",
+                        details = "Migrated ${printer.name} (${printer.ipAddress}) from Port ${printer.port} (${printer.protocol}) to safe IPP Port 631 (AUTO_NEGOTIATE).",
+                        printerName = printer.name
+                    )
                 }
             }
         }

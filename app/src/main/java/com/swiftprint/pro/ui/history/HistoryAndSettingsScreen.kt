@@ -1,10 +1,13 @@
 package com.swiftprint.pro.ui.history
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,8 +31,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.NetworkPing
 import androidx.compose.material.icons.filled.Print
@@ -63,10 +69,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.swiftprint.pro.data.db.ErrorLogEntity
 import com.swiftprint.pro.data.db.PrintHistoryEntity
 import com.swiftprint.pro.data.db.PrinterProfileEntity
 import com.swiftprint.pro.data.prefs.BusinessSettings
@@ -85,6 +94,7 @@ import java.util.Locale
 fun HistoryAndSettingsScreen(
     history: List<PrintHistoryEntity>,
     printers: List<PrinterProfileEntity>,
+    errorLogs: List<ErrorLogEntity>,
     liveStatuses: Map<Long, PrinterLiveStatus>,
     settings: BusinessSettings,
     onReprintHistory: (PrintHistoryEntity) -> Unit,
@@ -93,7 +103,9 @@ fun HistoryAndSettingsScreen(
     onSetDefaultPrinter: (Long) -> Unit,
     onSetBackupPrinter: (Long) -> Unit,
     onTestPrinter: (PrinterProfileEntity) -> Unit,
+    onSendTestPage: (PrinterProfileEntity) -> Unit,
     onDeletePrinter: (PrinterProfileEntity) -> Unit,
+    onClearErrorLogs: () -> Unit,
     onUpdatePricing: (String, Double, Double, Double, Double) -> Unit,
     onUpdateAutomation: (
         autoCompressThresholdMb: Float?,
@@ -108,6 +120,7 @@ fun HistoryAndSettingsScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var colorFilter by remember { mutableStateOf("ALL") } // ALL, COLOR, BW
+    val errCount = remember(errorLogs) { errorLogs.count { it.severity == "ERROR" } }
 
     Column(
         modifier = Modifier
@@ -115,13 +128,24 @@ fun HistoryAndSettingsScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp)) {
-            Text("History & Settings", style = MaterialTheme.typography.headlineMedium)
+            Text("History, Errors & Settings", style = MaterialTheme.typography.headlineMedium)
         }
 
         TabRow(selectedTabIndex = selectedTab) {
-            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Audit Log") })
-            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Printers") })
-            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Settings") })
+            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("History", maxLines = 1) })
+            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Printers", maxLines = 1) })
+            Tab(
+                selected = selectedTab == 2,
+                onClick = { selectedTab = 2 },
+                text = {
+                    Text(
+                        if (errCount > 0) "Errors ($errCount)" else "Errors",
+                        maxLines = 1,
+                        color = if (errCount > 0 && selectedTab != 2) CoralError else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            )
+            Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Settings", maxLines = 1) })
         }
 
         when (selectedTab) {
@@ -142,9 +166,15 @@ fun HistoryAndSettingsScreen(
                 onSetDefault = onSetDefaultPrinter,
                 onSetBackup = onSetBackupPrinter,
                 onTest = onTestPrinter,
+                onSendTestPage = onSendTestPage,
                 onDelete = onDeletePrinter
             )
-            2 -> BusinessSettingsTab(
+            2 -> ErrorLogTab(
+                logs = errorLogs,
+                onExportLogs = { CsvExporter.exportErrorLogsAndShare(context, errorLogs) },
+                onClearLogs = onClearErrorLogs
+            )
+            3 -> BusinessSettingsTab(
                 settings = settings,
                 onUpdatePricing = onUpdatePricing,
                 onUpdateAutomation = onUpdateAutomation
@@ -282,6 +312,7 @@ private fun PrintersManagerTab(
     onSetDefault: (Long) -> Unit,
     onSetBackup: (Long) -> Unit,
     onTest: (PrinterProfileEntity) -> Unit,
+    onSendTestPage: (PrinterProfileEntity) -> Unit,
     onDelete: (PrinterProfileEntity) -> Unit
 ) {
     LazyColumn(
@@ -381,16 +412,185 @@ private fun PrintersManagerTab(
                             Button(onClick = { onSetDefault(printer.id) }, modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Use Printer")
+                                Text("Use Printer", maxLines = 1)
+                            }
+                        } else {
+                            OutlinedButton(onClick = { onSendTestPage(printer) }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Test Page", maxLines = 1)
                             }
                         }
                         if (!printer.isBackup) {
                             OutlinedButton(onClick = { onSetBackup(printer.id) }, modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Set Backup")
+                                Text("Set Backup", maxLines = 1)
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorLogTab(
+    logs: List<ErrorLogEntity>,
+    onExportLogs: () -> Unit,
+    onClearLogs: () -> Unit
+) {
+    val context = LocalContext.current
+    var filter by remember { mutableStateOf("ALL") } // ALL, ERROR, WARN, INFO
+    val filtered = remember(logs, filter) {
+        if (filter == "ALL") logs else logs.filter { it.severity == filter }
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("ALL" to "All", "ERROR" to "Errors", "WARN" to "Warnings", "INFO" to "Info").forEach { (k, label) ->
+                    FilterChip(
+                        selected = filter == k,
+                        onClick = { filter = k },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val text = filtered.take(50).joinToString("\n\n") { e ->
+                            "[${FormatUtils.formatTimestamp(e.timestamp)}] [${e.severity}/${e.category}] ${e.title}\n${e.details}"
+                        }
+                        cm?.setPrimaryClip(ClipData.newPlainText("SwiftPrint Error Log", text))
+                        Toast.makeText(context, "Copied ${filtered.take(50).size} log entries", Toast.LENGTH_SHORT).show()
+                    },
+                    enabled = filtered.isNotEmpty(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Copy", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onExportLogs,
+                    enabled = logs.isNotEmpty(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Export", maxLines = 1)
+                }
+                IconButton(onClick = onClearLogs, enabled = logs.isNotEmpty()) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = "Clear logs", tint = CoralError)
+                }
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.Default.BugReport,
+                            contentDescription = null,
+                            tint = EmeraldSuccess,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("No Errors Recorded", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Every IPP status code, printer probe, PDF issue, and Wi-Fi recovery event is logged here automatically.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        items(filtered, key = { it.id }) { entry ->
+            val accent = when (entry.severity) {
+                "ERROR" -> CoralError
+                "WARN" -> AmberWarning
+                else -> IndigoPrimary
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(shape = RoundedCornerShape(6.dp), color = accent.copy(alpha = 0.16f)) {
+                                Text(
+                                    text = "${entry.severity} • ${entry.category}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = accent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = FormatUtils.formatTimestamp(entry.timestamp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(entry.title, style = MaterialTheme.typography.titleSmall)
+                    if (entry.printerName.isNotBlank() || entry.documentName.isNotBlank()) {
+                        Text(
+                            text = listOfNotNull(
+                                entry.printerName.takeIf { it.isNotBlank() }?.let { "Printer: $it" },
+                                entry.documentName.takeIf { it.isNotBlank() }?.let { "File: $it" }
+                            ).joinToString(" • "),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = entry.details,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(8.dp)
+                        )
                     }
                 }
             }

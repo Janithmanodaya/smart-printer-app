@@ -17,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -27,6 +28,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -43,11 +47,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -120,16 +126,10 @@ fun LiveFinalPrintPreviewCard(
     val totalSheets = remember(effectivePageCount, nup) {
         ceil(effectivePageCount.toDouble() / nup.toDouble()).toInt().coerceAtLeast(1)
     }
-    var currentSheet by remember(totalSheets) { mutableIntStateOf(0) }
-    if (currentSheet >= totalSheets) currentSheet = 0
-
-    val sheetThumbs = remember(activeThumbs, currentSheet, nup) {
-        if (activeThumbs.isEmpty()) emptyList()
-        else {
-            val start = (currentSheet * nup).coerceAtMost(activeThumbs.size)
-            val end = (start + nup).coerceAtMost(activeThumbs.size)
-            activeThumbs.subList(start, end)
-        }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val currentSheet by remember(totalSheets) {
+        derivedStateOf { listState.firstVisibleItemIndex.coerceIn(0, (totalSheets - 1).coerceAtLeast(0)) }
     }
 
     val isColor = options.colorMode == ColorMode.COLOR
@@ -182,7 +182,7 @@ fun LiveFinalPrintPreviewCard(
 
             Spacer(Modifier.height(12.dp))
 
-            // Preview Stage (dark neutral studio backdrop so white paper sheet pops!)
+            // Horizontally Scrollable Multi-Page Live Sheet Stage (Swipe to inspect EVERY page!)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -195,16 +195,16 @@ fun LiveFinalPrintPreviewCard(
                             )
                         )
                     )
-                    .padding(vertical = 14.dp, horizontal = 16.dp),
+                    .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                PhysicalSheetPreview(
+                ScrollableLiveSheetStrip(
                     options = options,
-                    sheetThumbs = sheetThumbs,
+                    activeThumbs = activeThumbs,
                     pageRotations = pageRotations,
-                    sheetNumber = currentSheet + 1,
                     totalSheets = totalSheets,
-                    maxHeight = 205.dp
+                    listState = listState,
+                    sheetHeight = 200.dp
                 )
             }
 
@@ -237,19 +237,25 @@ fun LiveFinalPrintPreviewCard(
                 if (totalSheets > 1) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
-                            onClick = { currentSheet = (currentSheet - 1).coerceAtLeast(0) },
+                            onClick = {
+                                val target = (currentSheet - 1).coerceAtLeast(0)
+                                scope.launch { listState.animateScrollToItem(target) }
+                            },
                             enabled = currentSheet > 0,
                             modifier = Modifier.size(28.dp)
                         ) {
                             Icon(Icons.Default.ChevronLeft, contentDescription = "Previous sheet", modifier = Modifier.size(18.dp))
                         }
                         Text(
-                            text = "${currentSheet + 1}/$totalSheets",
+                            text = "Swipe ${currentSheet + 1}/$totalSheets",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )
                         IconButton(
-                            onClick = { currentSheet = (currentSheet + 1).coerceAtMost(totalSheets - 1) },
+                            onClick = {
+                                val target = (currentSheet + 1).coerceAtMost(totalSheets - 1)
+                                scope.launch { listState.animateScrollToItem(target) }
+                            },
                             enabled = currentSheet < totalSheets - 1,
                             modifier = Modifier.size(28.dp)
                         ) {
@@ -261,6 +267,69 @@ fun LiveFinalPrintPreviewCard(
                         text = "$totalSheets sheet × ${options.copies}x",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Reusable horizontally scrollable multi-page WYSIWYG sheet strip (used in Quick Print AND Quick Share Overlay).
+ */
+@Composable
+fun ScrollableLiveSheetStrip(
+    options: PrintOptions,
+    activeThumbs: List<PageThumbnail>,
+    pageRotations: Map<Int, Int>,
+    totalSheets: Int,
+    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
+    sheetHeight: Dp = 170.dp,
+    modifier: Modifier = Modifier
+) {
+    val nup = options.nupLayout.pagesPerSheet
+    val sheetIndices = remember(totalSheets) { (0 until totalSheets.coerceAtLeast(1)).toList() }
+
+    if (totalSheets <= 1) {
+        Box(
+            modifier = modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            PhysicalSheetPreview(
+                options = options,
+                sheetThumbs = activeThumbs.take(nup),
+                pageRotations = pageRotations,
+                sheetNumber = 1,
+                totalSheets = 1,
+                maxHeight = sheetHeight
+            )
+        }
+    } else {
+        LazyRow(
+            state = listState,
+            modifier = modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(sheetIndices, key = { it }) { sheetIdx ->
+                val start = (sheetIdx * nup).coerceAtMost(activeThumbs.size)
+                val end = (start + nup).coerceAtMost(activeThumbs.size)
+                val slice = if (start < end) activeThumbs.subList(start, end) else emptyList()
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    PhysicalSheetPreview(
+                        options = options,
+                        sheetThumbs = slice,
+                        pageRotations = pageRotations,
+                        sheetNumber = sheetIdx + 1,
+                        totalSheets = totalSheets,
+                        maxHeight = sheetHeight
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Sheet ${sheetIdx + 1}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }

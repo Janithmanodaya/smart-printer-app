@@ -44,6 +44,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -85,6 +86,7 @@ data class IppPrinterAttributesResult(
     val printerState: PrinterState? = null,
     val stateReasons: List<String> = emptyList(),
     val supportedFormats: List<String> = emptyList(),
+    val supportedPwgResolutionsDpi: List<Int> = emptyList(),
     val inkSupplies: List<InkSupply> = emptyList(),
     val supportsColor: Boolean = true,
     val supportsDuplex: Boolean = false,
@@ -103,6 +105,20 @@ data class IppPrinterAttributesResult(
 
     val supportsJpeg: Boolean
         get() = supportedFormats.any { it.equals("image/jpeg", ignoreCase = true) }
+
+    /**
+     * Picks the EXACT PWG-Raster DPI supported by the printer (e.g. Epson L6460 requires 300 or 360 DPI,
+     * rejecting 150 or 200 DPI!).
+     */
+    fun bestPwgDpiForQuality(quality: PrintQualityMode): Int {
+        val sorted = supportedPwgResolutionsDpi.filter { it in 150..600 }.distinct().sorted()
+        if (sorted.isEmpty()) return 300 // Universal safe IPP Everywhere baseline (never 150/200!)
+        return when (quality) {
+            PrintQualityMode.DRAFT -> sorted.first()
+            PrintQualityMode.NORMAL -> sorted.firstOrNull { it in 300..360 } ?: sorted.first()
+            PrintQualityMode.HIGH -> sorted.lastOrNull { it <= 600 } ?: sorted.last()
+        }
+    }
 }
 
 data class IppJobSubmitResult(
@@ -119,22 +135,30 @@ data class IppJobProgressResult(
     val impressionsCompleted: Int = 0
 )
 
-/**
- * Production IPP/IPPS client engineered for Epson EcoTank, Canon PIXMA, HP, and Brother Wi-Fi printers:
- * 1. STRICT PORT-9100 FIREWALL: Never sends HTTP/IPP packets to ports 9100..9109 (prevents printing raw HTTP headers!).
- * 2. Exact Content-Length on every request (NEVER uses Transfer-Encoding: chunked, which Epson printers reject!).
- * 3. Forces HTTP/1.1 + trusts LAN self-signed IPPS/HTTPS printer certificates.
- * 4. Auto-discovers working IPP endpoint across http:631, https:631, https:443, /ipp/print, /Epson_IPP_Printer.
- * 5. Parses live CMYK ink levels directly from IPP marker-* attributes in addition to SNMP.
- * 6. Supports native PDF, PWG-Raster, PCLm, and direct JPEG fallback with automatic minimal-attribute retry.
- */
-class JippPrintClient {
+private data class RawIppResponse(
+    val packet: IppPacket?,
+    val statusCode: Int,
+    val rawBytes: ByteArray,
+    val parseWarning: String? = null
+)
 
+/**
+ * Production IPP/IPPS client engineered for Epson EcoTank (L6460, L3250, L4260), Canon PIXMA, HP, and Brother:
+ * 1. STRICT PORT-9100 FIREWALL: Never sends HTTP/IPP packets to ports 9100..9109.
+ * 2. Exact Content-Length on every request (ZERO Transfer-Encoding: chunked!).
+ * 3. Forces HTTP/1.1 + trusts local LAN self-signed IPPS certificates.
+ * 4. Fault-tolerant IPP response parsing: if JIPP strict parser throws ParseError on Epson vendor tags,
+ *    falls back cleanly to RFC 8011 raw binary header/attribute extraction instead of marking printer unreachable!
+ * 5. Negotiates exact `pwg-raster-document-resolution-supported` (300/360 DPI on Epson L6460).
+ * 6. Supports native PDF, PWG-Raster, PCLm, and direct JPEG with minimal-attribute fallback & full diagnostic logging.
+ */
+class JippPrintClient(
+    private val onDiagnosticLog: ((severity: String, title: String, details: String, printerName: String) -> Unit)? = null
+) {
     private val httpClient: OkHttpClient = buildLanSafeOkHttpClient()
     private val ippMediaType = "application/ipp".toMediaType()
     private val resolvedEndpointCache = ConcurrentHashMap<String, ResolvedIppEndpoint>()
 
-    // Standard RFC 5100.9 / PWG IPP Marker Attributes (supported natively by Epson L6460 / EcoTank!)
     private val markerNamesType = NameType.Set("marker-names")
     private val markerLevelsType = IntType.Set("marker-levels")
     private val markerHighLevelsType = IntType.Set("marker-high-levels")
@@ -144,62 +168,96 @@ class JippPrintClient {
     suspend fun getPrinterAttributes(printer: PrinterProfileEntity): IppPrinterAttributesResult =
         withContext(Dispatchers.IO) {
             val candidates = buildSafeEndpointCandidates(printer)
-            var lastError = "No IPP endpoint responded"
+            val attemptLogs = mutableListOf<String>()
 
             for (endpoint in candidates) {
-                // SAFETY CHECK: Never send HTTP/IPP to RAW datastream ports 9100..9109!
+                // HARD FIREWALL: Never send HTTP/IPP to RAW datastream ports 9100..9109!
                 if (endpoint.port in 9100..9109) continue
 
                 val start = System.currentTimeMillis()
-                try {
-                    val response = queryAttributesOnce(endpoint, minimal = false)
-                        ?: queryAttributesOnce(endpoint, minimal = true)
-                    if (response != null) {
-                        resolvedEndpointCache[printer.ipAddress] = endpoint
-                        val ping = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-                        val state = response.getValue(Tag.printerAttributes, Types.printerState)
-                        val reasons = response.getValues(Tag.printerAttributes, Types.printerStateReasons)
-                        val formats = response.getValues(Tag.printerAttributes, Types.documentFormatSupported)
-                        val sides = response.getValues(Tag.printerAttributes, Types.sidesSupported)
-                        val model = response.getString(Tag.printerAttributes, Types.printerMakeAndModel)
-                        val name = response.getString(Tag.printerAttributes, Types.printerName)
-                        val color = response.getValue(Tag.printerAttributes, Types.colorSupported) ?: true
-                        val stripHeight = response.getValue(Tag.printerAttributes, Types.pclmStripHeightPreferred) ?: 64
-                        val inkSupplies = parseIppInkSupplies(response)
-                        val fault = PrintRecoveryStateMachine.classifyIppReasons(reasons, state)
+                val rawResp = runCatching { queryAttributesOnce(endpoint, minimal = false) }
+                    .getOrElse { firstErr ->
+                        attemptLogs.add("${endpoint.httpUrl()} (full): ${firstErr.message}")
+                        runCatching { queryAttributesOnce(endpoint, minimal = true) }
+                            .getOrElse { minErr ->
+                                attemptLogs.add("${endpoint.httpUrl()} (min): ${minErr.message}")
+                                null
+                            }
+                    }
 
-                        return@withContext IppPrinterAttributesResult(
-                            reachable = true,
-                            pingMs = ping,
-                            resolvedEndpoint = endpoint,
-                            makeAndModel = model,
-                            printerName = name,
-                            printerState = state,
-                            stateReasons = reasons,
-                            supportedFormats = formats,
-                            inkSupplies = inkSupplies,
-                            supportsColor = color,
-                            supportsDuplex = sides.any { it.startsWith("two-sided", ignoreCase = true) },
-                            pclmStripHeight = stripHeight.coerceIn(16, 256),
-                            faultType = fault
+                if (rawResp != null) {
+                    resolvedEndpointCache[printer.ipAddress] = endpoint
+                    val ping = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                    val packet = rawResp.packet
+
+                    if (rawResp.parseWarning != null) {
+                        onDiagnosticLog?.invoke(
+                            "WARN",
+                            "IPP Tolerant Parse Used",
+                            "Endpoint ${endpoint.httpUrl()} replied status 0x${rawResp.statusCode.toString(16)}; JIPP strict parser threw: ${rawResp.parseWarning}. Fallback binary parser succeeded.",
+                            printer.name
                         )
                     }
-                } catch (e: Exception) {
-                    lastError = "${endpoint.httpUrl()}: ${e.message ?: e.javaClass.simpleName}"
+
+                    val state = packet?.getValue(Tag.printerAttributes, Types.printerState)
+                    val reasons = packet?.getValues(Tag.printerAttributes, Types.printerStateReasons) ?: emptyList()
+                    val formats = packet?.getValues(Tag.printerAttributes, Types.documentFormatSupported)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: extractFormatsFromRawBytes(rawResp.rawBytes)
+                    val pwgRes = packet?.getValues(Tag.printerAttributes, Types.pwgRasterDocumentResolutionSupported)
+                        ?.map { it.x }
+                        ?.filter { it in 150..1200 }
+                        ?: emptyList()
+                    val sides = packet?.getValues(Tag.printerAttributes, Types.sidesSupported) ?: emptyList()
+                    val model = packet?.getString(Tag.printerAttributes, Types.printerMakeAndModel)
+                    val name = packet?.getString(Tag.printerAttributes, Types.printerName)
+                    val color = packet?.getValue(Tag.printerAttributes, Types.colorSupported) ?: true
+                    val stripHeight = packet?.getValue(Tag.printerAttributes, Types.pclmStripHeightPreferred) ?: 64
+                    val inkSupplies = if (packet != null) parseIppInkSupplies(packet) else emptyList()
+                    val fault = PrintRecoveryStateMachine.classifyIppReasons(reasons, state)
+
+                    return@withContext IppPrinterAttributesResult(
+                        reachable = true,
+                        pingMs = ping,
+                        resolvedEndpoint = endpoint,
+                        makeAndModel = model,
+                        printerName = name,
+                        printerState = state,
+                        stateReasons = reasons,
+                        supportedFormats = formats,
+                        supportedPwgResolutionsDpi = pwgRes,
+                        inkSupplies = inkSupplies,
+                        supportsColor = color,
+                        supportsDuplex = sides.any { it.startsWith("two-sided", ignoreCase = true) },
+                        pclmStripHeight = stripHeight.coerceIn(16, 256),
+                        faultType = fault
+                    )
                 }
             }
 
+            val summary = attemptLogs.take(4).joinToString(" | ").ifBlank { "No IPP port responded" }
+            onDiagnosticLog?.invoke(
+                "ERROR",
+                "IPP Probe Failed (${printer.ipAddress})",
+                summary,
+                printer.name
+            )
             IppPrinterAttributesResult(
                 reachable = false,
                 faultType = FaultType.PRINTER_OFFLINE,
-                errorDetail = lastError
+                errorDetail = summary
             )
         }
 
-    private fun queryAttributesOnce(endpoint: ResolvedIppEndpoint, minimal: Boolean): IppPacket? {
+    private fun queryAttributesOnce(endpoint: ResolvedIppEndpoint, minimal: Boolean): RawIppResponse {
         val ippUri = endpoint.ippUri()
         val packet = if (minimal) {
-            IppPacket.getPrinterAttributes(ippUri)
+            IppPacket.getPrinterAttributes(
+                ippUri,
+                Types.printerState,
+                Types.documentFormatSupported,
+                Types.pwgRasterDocumentResolutionSupported
+            )
                 .putOperationAttributes(Types.requestingUserName.of("SwiftPrint"))
                 .build()
         } else {
@@ -210,6 +268,7 @@ class JippPrintClient {
                 Types.printerState,
                 Types.printerStateReasons,
                 Types.documentFormatSupported,
+                Types.pwgRasterDocumentResolutionSupported,
                 Types.colorSupported,
                 Types.sidesSupported,
                 Types.pclmStripHeightPreferred,
@@ -233,6 +292,7 @@ class JippPrintClient {
     ): IppJobSubmitResult = withContext(Dispatchers.IO) {
         val endpoint = resolveEndpointForPrint(printer)
         submitFileWithAttributeFallback(
+            printerName = printer.name,
             endpoint = endpoint,
             payloadFile = pdfFile,
             mimeFormat = "application/pdf",
@@ -251,6 +311,7 @@ class JippPrintClient {
     ): IppJobSubmitResult = withContext(Dispatchers.IO) {
         val endpoint = resolveEndpointForPrint(printer)
         submitFileWithAttributeFallback(
+            printerName = printer.name,
             endpoint = endpoint,
             payloadFile = jpegFile,
             mimeFormat = "image/jpeg",
@@ -260,11 +321,6 @@ class JippPrintClient {
         )
     }
 
-    /**
-     * Encodes bitmaps into PWG-Raster (`image/pwg-raster`) or PCLm (`application/PCLm`) into a
-     * temporary file first so the IPP HTTP POST sends an EXACT `Content-Length` header
-     * (mandatory for Epson EcoTank L6460 / Canon / Brother firmware!).
-     */
     suspend fun printRasterBitmaps(
         printer: PrinterProfileEntity,
         bitmaps: List<Bitmap>,
@@ -326,6 +382,7 @@ class JippPrintClient {
             }
 
             submitFileWithAttributeFallback(
+                printerName = printer.name,
                 endpoint = endpoint,
                 payloadFile = rasterFile,
                 mimeFormat = mime,
@@ -339,6 +396,7 @@ class JippPrintClient {
     }
 
     private fun submitFileWithAttributeFallback(
+        printerName: String,
         endpoint: ResolvedIppEndpoint,
         payloadFile: File,
         mimeFormat: String,
@@ -346,7 +404,6 @@ class JippPrintClient {
         options: PrintOptions,
         onSpeedKbps: (Int) -> Unit
     ): IppJobSubmitResult {
-        // Attempt 1: Full job attributes (media, glossy media-col, quality, color, sides)
         val fullPacket = buildPrintJobPacket(
             ippUri = endpoint.ippUri(),
             jobName = jobName,
@@ -354,18 +411,23 @@ class JippPrintClient {
             options = options,
             minimalAttributes = false
         )
-        val fullResponse = executeIppPacketWithExactLength(
+        val fullRaw = executeIppPacketWithExactLength(
             endpointUrl = endpoint.httpUrl(),
             packet = fullPacket,
             payloadFile = payloadFile,
             onSpeedKbps = onSpeedKbps
         )
-        val fullResult = parseSubmitResponse(fullResponse)
+        val fullResult = parseSubmitResponse(fullRaw)
         if (fullResult.success) return fullResult
 
-        // Attempt 2: If printer rejected an optional attribute (e.g. media-col/glossy/borderless/sides),
-        // retry immediately with minimal universal RFC 8011 attributes!
-        if (fullResult.statusCode == 0x040B || fullResult.statusCode == 0x0400 || fullResult.statusCode == 0x040E) {
+        onDiagnosticLog?.invoke(
+            "WARN",
+            "Print-Job Retrying with Minimal Attributes",
+            "Endpoint ${endpoint.httpUrl()} [$mimeFormat] returned 0x${fullResult.statusCode.toString(16)} (${fullResult.statusMessage}). Retrying minimal IPP job attributes.",
+            printerName
+        )
+
+        if (fullResult.statusCode in 0x0400..0x04FF && fullResult.statusCode != 0x040A) {
             val minimalPacket = buildPrintJobPacket(
                 ippUri = endpoint.ippUri(),
                 jobName = jobName,
@@ -373,14 +435,29 @@ class JippPrintClient {
                 options = options,
                 minimalAttributes = true
             )
-            val retryResponse = executeIppPacketWithExactLength(
+            val retryRaw = executeIppPacketWithExactLength(
                 endpointUrl = endpoint.httpUrl(),
                 packet = minimalPacket,
                 payloadFile = payloadFile,
                 onSpeedKbps = onSpeedKbps
             )
-            return parseSubmitResponse(retryResponse)
+            val retryRes = parseSubmitResponse(retryRaw)
+            if (!retryRes.success) {
+                onDiagnosticLog?.invoke(
+                    "ERROR",
+                    "Print-Job Rejected ($mimeFormat)",
+                    "Endpoint ${endpoint.httpUrl()} returned 0x${retryRes.statusCode.toString(16)} (${retryRes.statusMessage}) for ${payloadFile.length()} bytes.",
+                    printerName
+                )
+            }
+            return retryRes
         }
+        onDiagnosticLog?.invoke(
+            "ERROR",
+            "Print-Job Rejected ($mimeFormat)",
+            "Endpoint ${endpoint.httpUrl()} returned 0x${fullResult.statusCode.toString(16)} (${fullResult.statusMessage}).",
+            printerName
+        )
         return fullResult
     }
 
@@ -397,9 +474,10 @@ class JippPrintClient {
                 )
                     .putOperationAttributes(Types.requestingUserName.of("SwiftPrint"))
                     .build()
-                val response = executeIppPacketWithExactLength(endpoint.httpUrl(), packet, payloadFile = null)
-                val state = response.getValue(Tag.jobAttributes, Types.jobState)
-                val completed = response.getValue(Tag.jobAttributes, Types.jobImpressionsCompleted) ?: 0
+                val raw = executeIppPacketWithExactLength(endpoint.httpUrl(), packet, payloadFile = null)
+                val response = raw.packet
+                val state = response?.getValue(Tag.jobAttributes, Types.jobState)
+                val completed = response?.getValue(Tag.jobAttributes, Types.jobImpressionsCompleted) ?: 0
                 IppJobProgressResult(
                     reachable = true,
                     jobState = state,
@@ -418,8 +496,8 @@ class JippPrintClient {
                 val packet = IppPacket.cancelJob(endpoint.ippUri(), ippJobId)
                     .putOperationAttributes(Types.requestingUserName.of("SwiftPrint"))
                     .build()
-                val response = executeIppPacketWithExactLength(endpoint.httpUrl(), packet, payloadFile = null)
-                response.code in 0x0000..0x00FF
+                val raw = executeIppPacketWithExactLength(endpoint.httpUrl(), packet, payloadFile = null)
+                raw.statusCode in 0x0000..0x00FF
             } catch (_: Exception) {
                 false
             }
@@ -449,7 +527,6 @@ class JippPrintClient {
 
         val primaryScheme = if (configuredPort == 443) "https" else "http"
         list.add(ResolvedIppEndpoint(primaryScheme, ip, configuredPort, configuredPath))
-        // Epson EcoTank L6460 / L-series & Mopria / AirPrint common endpoints:
         list.add(ResolvedIppEndpoint("http", ip, 631, "/ipp/print"))
         list.add(ResolvedIppEndpoint("https", ip, 631, "/ipp/print"))
         list.add(ResolvedIppEndpoint("https", ip, 443, "/ipp/print"))
@@ -473,10 +550,7 @@ class JippPrintClient {
                 Types.documentFormat.of(mimeFormat)
             )
         if (minimalAttributes) {
-            return builder.putJobAttributes(
-                Types.copies.of(1),
-                Types.printColorMode.of(options.colorMode.ippValue)
-            ).build()
+            return builder.build()
         }
 
         val quality = when (options.quality) {
@@ -549,6 +623,12 @@ class JippPrintClient {
         return result
     }
 
+    private fun extractFormatsFromRawBytes(bytes: ByteArray): List<String> {
+        val text = String(bytes, Charsets.ISO_8859_1)
+        val known = listOf("application/pdf", "image/pwg-raster", "application/PCLm", "image/jpeg", "image/urf")
+        return known.filter { text.contains(it, ignoreCase = true) }
+    }
+
     private fun simplifyInkName(raw: String): String {
         val lower = raw.lowercase()
         return when {
@@ -581,31 +661,28 @@ class JippPrintClient {
         return if (ascii.length >= 2) ascii.take(64) else "SwiftPrint_Job_${System.currentTimeMillis() % 10000}"
     }
 
-    private fun parseSubmitResponse(response: IppPacket): IppJobSubmitResult {
-        val ok = response.code in 0x0000..0x00FF
-        val jobId = response.getValue(Tag.jobAttributes, Types.jobId) ?: -1
-        val msg = response.getString(Tag.operationAttributes, Types.statusMessage)
-            ?: response.status.name
-        val fault = if (ok) FaultType.NONE else PrintRecoveryStateMachine.classifyIppStatus(response.code)
+    private fun parseSubmitResponse(raw: RawIppResponse): IppJobSubmitResult {
+        val ok = raw.statusCode in 0x0000..0x00FF
+        val jobId = raw.packet?.getValue(Tag.jobAttributes, Types.jobId) ?: -1
+        val msg = raw.packet?.getString(Tag.operationAttributes, Types.statusMessage)
+            ?: raw.packet?.status?.name
+            ?: if (ok) "successful-ok" else "IPP status 0x${raw.statusCode.toString(16)}"
+        val fault = if (ok) FaultType.NONE else PrintRecoveryStateMachine.classifyIppStatus(raw.statusCode)
         return IppJobSubmitResult(
             success = ok,
             ippJobId = jobId,
-            statusCode = response.code,
+            statusCode = raw.statusCode,
             statusMessage = msg,
             faultType = fault
         )
     }
 
-    /**
-     * Executes an IPP POST with an EXACT `Content-Length` header (NO Transfer-Encoding: chunked!)
-     * and HTTP/1.1 protocol — critical for Epson EcoTank, Canon PIXMA, HP, and Brother printers.
-     */
     private fun executeIppPacketWithExactLength(
         endpointUrl: String,
         packet: IppPacket,
         payloadFile: File?,
         onSpeedKbps: (Int) -> Unit = {}
-    ): IppPacket {
+    ): RawIppResponse {
         val headerBytes = ByteArrayOutputStream().apply {
             IppOutputStream(this).write(packet)
         }.toByteArray()
@@ -649,9 +726,30 @@ class JippPrintClient {
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code} ${response.message}")
             }
-            val stream = response.body?.byteStream()
+            val respBytes = response.body?.bytes()
                 ?: throw IOException("Empty IPP response body")
-            return IppInputStream(stream).readPacket()
+            if (respBytes.size < 8) {
+                throw IOException("Truncated IPP response (${respBytes.size} bytes)")
+            }
+            // RFC 8011 fixed IPP header: bytes 0..1 = version (major, minor), bytes 2..3 = status code
+            val majorVer = respBytes[0].toInt() and 0xFF
+            if (majorVer !in 1..2) {
+                throw IOException("Non-IPP response (HTML or invalid header: 0x${majorVer.toString(16)})")
+            }
+            val statusCode = ((respBytes[2].toInt() and 0xFF) shl 8) or (respBytes[3].toInt() and 0xFF)
+
+            return try {
+                val parsed = IppInputStream(ByteArrayInputStream(respBytes)).readPacket()
+                RawIppResponse(packet = parsed, statusCode = parsed.code, rawBytes = respBytes)
+            } catch (e: Exception) {
+                // Fault-tolerant fallback when Epson/vendor attributes trip JIPP's strict parser!
+                RawIppResponse(
+                    packet = null,
+                    statusCode = statusCode,
+                    rawBytes = respBytes,
+                    parseWarning = e.message ?: e.javaClass.simpleName
+                )
+            }
         }
     }
 

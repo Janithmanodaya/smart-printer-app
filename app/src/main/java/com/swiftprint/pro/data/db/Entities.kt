@@ -209,3 +209,15 @@ data class SavedDraftEntity(
         const val FIVE_DAYS_MILLIS = 5L * ONE_DAY_MILLIS
     }
 }
+
+@Entity(tableName = "error_logs")
+data class ErrorLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val timestamp: Long = System.currentTimeMillis(),
+    val severity: String = "ERROR", // ERROR, WARN, INFO
+    val category: String = "IPP",   // IPP, QUEUE, PDF, SNMP, NETWORK, SYSTEM
+    val title: String,
+    val details: String,
+    val printerName: String = "",
+    val documentName: String = ""
+)

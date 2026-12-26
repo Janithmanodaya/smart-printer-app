@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.swiftprint.pro.SwiftPrintApp
+import com.swiftprint.pro.data.db.ErrorLogEntity
 import com.swiftprint.pro.data.db.PresetEntity
 import com.swiftprint.pro.data.db.PrintHistoryEntity
 import com.swiftprint.pro.data.db.PrintJobEntity
@@ -93,6 +94,12 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
     val savedDrafts: StateFlow<List<SavedDraftEntity>> = repo.savedDraftsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val errorLogs: StateFlow<List<ErrorLogEntity>> = repo.errorLogsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val errorCount: StateFlow<Int> = repo.errorCountFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
     val settings: StateFlow<BusinessSettings> = repo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BusinessSettings())
 
@@ -115,6 +122,18 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _sharedUrisPending = MutableStateFlow<List<Uri>>(emptyList())
     val sharedUrisPending: StateFlow<List<Uri>> = _sharedUrisPending.asStateFlow()
+
+    private val _sharedPreviewThumbs = MutableStateFlow<List<PageThumbnail>>(emptyList())
+    val sharedPreviewThumbs: StateFlow<List<PageThumbnail>> = _sharedPreviewThumbs.asStateFlow()
+
+    private val _sharedPreviewLoading = MutableStateFlow(false)
+    val sharedPreviewLoading: StateFlow<Boolean> = _sharedPreviewLoading.asStateFlow()
+
+    private val _sharedDocTitle = MutableStateFlow("")
+    val sharedDocTitle: StateFlow<String> = _sharedDocTitle.asStateFlow()
+
+    private val _sharedPageCount = MutableStateFlow(1)
+    val sharedPageCount: StateFlow<Int> = _sharedPageCount.asStateFlow()
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
@@ -340,6 +359,74 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             repo.deletePrinter(printer)
             postToast("Removed ${printer.name}")
+        }
+    }
+
+    fun sendTestPrintPage(printer: PrinterProfileEntity) {
+        viewModelScope.launch {
+            try {
+                val outFile = app.documentCache.createWorkingFile("test_page")
+                val pdfDoc = android.graphics.pdf.PdfDocument()
+                try {
+                    val info = android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, 1).create()
+                    val page = pdfDoc.startPage(info)
+                    val c = page.canvas
+                    c.drawColor(android.graphics.Color.WHITE)
+                    val titlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.rgb(79, 70, 229)
+                        textSize = 26f
+                        isFakeBoldText = true
+                    }
+                    val bodyPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.rgb(15, 23, 42)
+                        textSize = 14f
+                    }
+                    c.drawText("SwiftPrint Pro — Test Print Page", 48f, 90f, titlePaint)
+                    c.drawText("Printer: ${printer.name}", 48f, 140f, bodyPaint)
+                    c.drawText("Address: ${printer.ipAddress}:${printer.port}${printer.ippPath}", 48f, 165f, bodyPaint)
+                    c.drawText("Protocol: ${printer.protocolEnum().label}", 48f, 190f, bodyPaint)
+                    c.drawText("Status: Connection Verified!", 48f, 225f, bodyPaint)
+                    pdfDoc.finishPage(page)
+                    java.io.FileOutputStream(outFile).use { pdfDoc.writeTo(it) }
+                } finally {
+                    pdfDoc.close()
+                }
+                repo.enqueueJob(
+                    documentName = "SwiftPrint_Test_Page.pdf",
+                    sourceUri = outFile.toURI().toString(),
+                    cachedFilePath = outFile.absolutePath,
+                    sourceContentHash = app.documentCache.computeFileSha256(outFile),
+                    mimeType = "application/pdf",
+                    printer = printer,
+                    presetName = "Test Print",
+                    options = PrintOptions(
+                        colorMode = ColorMode.COLOR,
+                        quality = PrintQualityMode.NORMAL,
+                        compression = CompressionProfile.ORIGINAL
+                    ),
+                    totalPages = 1,
+                    originalSizeBytes = outFile.length()
+                )
+                app.preferences.setQueueGloballyPaused(false)
+                PrintQueueForegroundService.sendCommand(app, PrintQueueForegroundService.ACTION_START_QUEUE)
+                postToast("Sending 1-page Test Print to ${printer.name}")
+            } catch (e: Exception) {
+                repo.logEvent(
+                    severity = "ERROR",
+                    category = "PDF",
+                    title = "Test Page Generation Failed",
+                    details = "${e.javaClass.simpleName}: ${e.message}",
+                    printerName = printer.name
+                )
+                postToast("Test print failed: ${e.message}")
+            }
+        }
+    }
+
+    fun clearErrorLogs() {
+        viewModelScope.launch {
+            repo.clearErrorLogs()
+            postToast("Error logs cleared")
         }
     }
 
@@ -745,16 +832,35 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // ---- Share-to-Queue Overlay ----
+    // ---- Share-to-Queue Overlay (with Live Scrollable Multi-Page Preview!) ----
 
     fun setIncomingSharedUris(uris: List<Uri>) {
-        if (uris.isNotEmpty()) {
-            _sharedUrisPending.value = uris
+        if (uris.isEmpty()) return
+        _sharedUrisPending.value = uris
+        viewModelScope.launch {
+            _sharedPreviewLoading.value = true
+            _sharedPreviewThumbs.value.forEach { it.bitmap.recycle() }
+            _sharedPreviewThumbs.value = emptyList()
+            try {
+                val firstDoc = app.documentCache.ingestUri(uris.first(), _draft.value.options.paperSize)
+                _sharedDocTitle.value = firstDoc.displayName
+                _sharedPageCount.value = firstDoc.pageCount.coerceAtLeast(1)
+                val thumbs = app.pdfOptimizer.generateThumbnails(firstDoc.cachedFile, maxThumbWidth = 240, maxCount = 60)
+                _sharedPreviewThumbs.value = thumbs
+            } catch (_: Exception) {
+                _sharedDocTitle.value = "${uris.size} Shared File(s)"
+                _sharedPageCount.value = 1
+            } finally {
+                _sharedPreviewLoading.value = false
+            }
         }
     }
 
     fun dismissShareOverlay() {
         _sharedUrisPending.value = emptyList()
+        _sharedPreviewThumbs.value.forEach { it.bitmap.recycle() }
+        _sharedPreviewThumbs.value = emptyList()
+        _sharedDocTitle.value = ""
     }
 
     fun enqueueSharedWithOptions(presetId: Long?, presetName: String, options: PrintOptions) {

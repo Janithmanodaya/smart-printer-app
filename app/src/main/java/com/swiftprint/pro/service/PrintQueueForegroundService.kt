@@ -376,6 +376,14 @@ class PrintQueueForegroundService : Service() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                app.repository.logEvent(
+                    severity = "ERROR",
+                    category = "PDF",
+                    title = "PDF Optimization Failed",
+                    details = "${e.javaClass.simpleName}: ${e.message}",
+                    printerName = printer.name,
+                    documentName = job.documentName
+                )
                 app.repository.updateJobStatus(
                     job.id,
                     JobStatus.FAILED,
@@ -443,11 +451,16 @@ class PrintQueueForegroundService : Service() {
         val usePclm = !preferPwgRaster
         val isGrayscale = options.colorMode == ColorMode.BLACK_AND_WHITE
         val paperSize = PaperSize.fromName(job.paperSize)
-        val rasterDpi = when (options.quality) {
-            com.swiftprint.pro.domain.PrintQualityMode.DRAFT -> 150
-            com.swiftprint.pro.domain.PrintQualityMode.NORMAL -> 200
-            com.swiftprint.pro.domain.PrintQualityMode.HIGH -> 300
-        }
+        val rasterDpi = negotiatedIpp.bestPwgDpiForQuality(options.quality)
+
+        app.repository.logEvent(
+            severity = "INFO",
+            category = "QUEUE",
+            title = "Starting Print Stream (${printer.name})",
+            details = "Endpoint=${negotiatedIpp.resolvedEndpoint?.httpUrl() ?: "${printer.ipAddress}:${printer.port}"} | Formats=${negotiatedIpp.supportedFormats.joinToString()} | Mode=${if (useNativePdf) "PDF" else if (usePclm) "PCLm" else "PWG-Raster"} @ ${rasterDpi}dpi",
+            printerName = printer.name,
+            documentName = job.documentName
+        )
 
         val totalCopies = options.copies.coerceIn(1, 99)
         var confirmedCount = job.lastConfirmedPage
@@ -505,12 +518,20 @@ class PrintQueueForegroundService : Service() {
                                     )
                                 }
                             }
-                            // Automatic fallback to direct image/jpeg if printer rejects PWG-Raster/PCLm format!
-                            if (!submit.success && (submit.statusCode == 0x040A || submit.statusCode == 0x0400)) {
+                            // Automatic fallback to direct image/jpeg if printer rejects PWG-Raster/PCLm for ANY reason!
+                            if (!submit.success) {
+                                app.repository.logEvent(
+                                    severity = "WARN",
+                                    category = "IPP",
+                                    title = "Raster Failed — Trying Direct JPEG",
+                                    details = "Raster returned 0x${submit.statusCode.toString(16)} (${submit.statusMessage}). Falling back to image/jpeg for ${printer.name}.",
+                                    printerName = printer.name,
+                                    documentName = job.documentName
+                                )
                                 val jpegTmp = File(cacheDir, "page_${System.currentTimeMillis()}.jpg")
                                 try {
                                     java.io.FileOutputStream(jpegTmp).use { out ->
-                                        rasterPage.bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                                        rasterPage.bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
                                     }
                                     submit = app.ippClient.printJpegFile(
                                         printer = printer,
@@ -799,6 +820,14 @@ class PrintQueueForegroundService : Service() {
         detail: String
     ) {
         val resolved = if (faultType == FaultType.NONE) FaultType.UNKNOWN else faultType
+        app.repository.logEvent(
+            severity = "ERROR",
+            category = "QUEUE",
+            title = "Print Submit Fault: ${resolved.title}",
+            details = "Page ${job.lastConfirmedPage + 1}/${job.totalPages} on ${printer.name} (${printer.ipAddress}:${printer.port}): $detail",
+            printerName = printer.name,
+            documentName = job.documentName
+        )
         app.repository.updateJobStatus(
             job.id,
             JobStatus.PAUSED_ERROR,
@@ -820,6 +849,14 @@ class PrintQueueForegroundService : Service() {
         fault: FaultType
     ) {
         val msg = "${fault.title} on Page ${job.lastConfirmedPage + 1} of ${job.totalPages}. ${fault.recoveryHint}"
+        app.repository.logEvent(
+            severity = "WARN",
+            category = "QUEUE",
+            title = "Hardware Fault: ${fault.title}",
+            details = "$msg (Printer: ${printer.name} @ ${printer.ipAddress})",
+            printerName = printer.name,
+            documentName = job.documentName
+        )
         app.repository.updateJobStatus(job.id, JobStatus.PAUSED_ERROR, fault, msg)
         fireAlertNotification(
             jobId = job.id,
@@ -840,6 +877,14 @@ class PrintQueueForegroundService : Service() {
         fault: FaultType,
         detail: String
     ) {
+        app.repository.logEvent(
+            severity = "ERROR",
+            category = "NETWORK",
+            title = "Print Transfer Interrupted",
+            details = "Page ${job.lastConfirmedPage + 1}/${job.totalPages} on ${printer.name} (${printer.ipAddress}:${printer.port}) — $detail",
+            printerName = printer.name,
+            documentName = job.documentName
+        )
         val settings = app.repository.settingsFlow.first()
         val nextRetry = job.retryCount + 1
         if (nextRetry <= settings.maxReconnectRetries) {

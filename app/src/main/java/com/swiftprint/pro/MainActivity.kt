@@ -122,6 +122,7 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
     val activeQueue by viewModel.activeQueue.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val savedDrafts by viewModel.savedDrafts.collectAsStateWithLifecycle()
+    val errorLogs by viewModel.errorLogs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val metrics by viewModel.dashboardMetrics.collectAsStateWithLifecycle()
     val liveStatuses by viewModel.livePrinterStatuses.collectAsStateWithLifecycle()
@@ -130,6 +131,10 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
     val isScanning by viewModel.isScanningPrinters.collectAsStateWithLifecycle()
     val interruptedCount by viewModel.interruptedCount.collectAsStateWithLifecycle()
     val sharedUris by viewModel.sharedUrisPending.collectAsStateWithLifecycle()
+    val sharedPreviewThumbs by viewModel.sharedPreviewThumbs.collectAsStateWithLifecycle()
+    val sharedPreviewLoading by viewModel.sharedPreviewLoading.collectAsStateWithLifecycle()
+    val sharedDocTitle by viewModel.sharedDocTitle.collectAsStateWithLifecycle()
+    val sharedPageCount by viewModel.sharedPageCount.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val isPolling by viewModel.isPollingPrinter.collectAsStateWithLifecycle()
 
@@ -273,6 +278,7 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
                 HistoryAndSettingsScreen(
                     history = history,
                     printers = printers,
+                    errorLogs = errorLogs,
                     liveStatuses = liveStatuses,
                     settings = settings,
                     onReprintHistory = { entry ->
@@ -284,7 +290,12 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
                     onSetDefaultPrinter = viewModel::setDefaultPrinter,
                     onSetBackupPrinter = viewModel::setBackupPrinter,
                     onTestPrinter = viewModel::testPrinterConnection,
+                    onSendTestPage = { printer ->
+                        viewModel.sendTestPrintPage(printer)
+                        navigateToTab(BottomTab.QUEUE)
+                    },
                     onDeletePrinter = viewModel::deletePrinter,
+                    onClearErrorLogs = viewModel::clearErrorLogs,
                     onUpdatePricing = viewModel::updatePricing,
                     onUpdateAutomation = viewModel::updateAutomation
                 )
@@ -328,10 +339,15 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
     if (sharedUris.isNotEmpty()) {
         ShareToQueueOverlay(
             fileCount = sharedUris.size,
+            documentTitle = sharedDocTitle,
+            totalDocPages = sharedPageCount,
+            previewThumbs = sharedPreviewThumbs,
+            isLoadingPreview = sharedPreviewLoading,
             presets = presets,
             lastUsedPresetId = draft.selectedPresetId,
             lastUsedPresetName = draft.selectedPresetName,
             lastUsedOptions = draft.options,
+            businessSettings = settings,
             onConfirmQueue = { presetId, presetName, opts ->
                 viewModel.enqueueSharedWithOptions(presetId, presetName, opts)
                 navigateToTab(BottomTab.QUEUE)
