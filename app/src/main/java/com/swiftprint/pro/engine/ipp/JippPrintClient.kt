@@ -420,6 +420,13 @@ class JippPrintClient(
         val fullResult = parseSubmitResponse(fullRaw)
         if (fullResult.success) return fullResult
 
+        // 0x0507 = server-error-busy / 0x0506 = not-accepting-jobs:
+        // Printer is simply finishing the previous page — do NOT retry minimal attributes or log as format error;
+        // let the service wait briefly for PrinterState.idle and retry cleanly!
+        if (fullResult.statusCode == 0x0507 || fullResult.statusCode == 0x0506) {
+            return fullResult
+        }
+
         onDiagnosticLog?.invoke(
             "WARN",
             "Print-Job Retrying with Minimal Attributes",

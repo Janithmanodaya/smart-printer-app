@@ -463,6 +463,9 @@ class PrintQueueForegroundService : Service() {
         )
 
         val totalCopies = options.copies.coerceIn(1, 99)
+        val isAutoDuplex = options.duplexMode == DuplexMode.AUTO_LONG_EDGE ||
+            options.duplexMode == DuplexMode.AUTO_SHORT_EDGE
+        val pagesPerBatch = if (isAutoDuplex) 2 else 1
         var confirmedCount = job.lastConfirmedPage
 
         for (copyIdx in 1..totalCopies) {
@@ -477,53 +480,65 @@ class PrintQueueForegroundService : Service() {
                     grayscale = isGrayscale
                 )
                 try {
-                    for (rasterPage in rasterChannel) {
-                        if (isJobCancelledOrPaused(job.id)) {
-                            rasterPage.bitmap.recycle()
-                            rasterChannel.cancel()
-                            return
-                        }
+                    val pendingBatch = mutableListOf<com.swiftprint.pro.engine.pdf.PipelinedRasterPage>()
+
+                    suspend fun flushRasterBatch(batch: List<com.swiftprint.pro.engine.pdf.PipelinedRasterPage>): Boolean {
+                        if (batch.isEmpty()) return true
                         try {
-                            val pageLabel = "${job.documentName}_P${rasterPage.pageIndex + 1}"
-                            var submit = app.ippClient.printRasterBitmaps(
-                                printer = printer,
-                                bitmaps = listOf(rasterPage.bitmap),
-                                dpi = rasterDpi,
-                                usePclm = usePclm,
-                                stripHeight = negotiatedIpp.pclmStripHeight,
-                                jobName = pageLabel,
-                                options = options,
-                                tempDir = cacheDir
-                            ) { speedKbps ->
-                                serviceScope.launch {
-                                    val pct = computeProgressPercent(confirmedCount, totalOutputPages)
-                                    app.repository.savePageCheckpoint(job.id, confirmedCount, pct, speedKbps)
-                                    val livePage = (confirmedCount + 1).coerceAtMost(totalOutputPages)
-                                    updateQueueNotification(
-                                        title = "Printing P.$livePage/$totalOutputPages: ${job.documentName}",
-                                        summary = "${printer.name} • $pct% • ${speedKbps} KB/s • ${options.colorMode.label}",
-                                        details = buildDetailedProgressBody(
-                                            job = job,
-                                            printer = printer,
-                                            stageText = "Streaming ${if (usePclm) "PCLm" else "PWG-Raster"} ($rasterDpi DPI)",
-                                            currentPage = livePage,
-                                            totalPages = totalOutputPages,
-                                            copyIndex = copyIdx,
-                                            speedKbps = speedKbps,
-                                            waitingOthers = waitingOthers
-                                        ),
-                                        progress = pct,
-                                        activeJobId = job.id,
-                                        queueCount = activeQueueCount
-                                    )
-                                }
+                            val firstPageNum = batch.first().pageIndex + 1
+                            val lastPageNum = batch.last().pageIndex + 1
+                            val pageLabel = if (batch.size == 1) {
+                                "${job.documentName}_P$firstPageNum"
+                            } else {
+                                "${job.documentName}_P${firstPageNum}_${lastPageNum}"
                             }
-                            // Automatic fallback to direct image/jpeg if printer rejects PWG-Raster/PCLm for ANY reason!
-                            if (!submit.success) {
+
+                            // Wait for printer to become idle before sending next page/sheet (prevents 0x0507 busy!)
+                            val readyToSubmit = waitUntilPrinterAcceptingJobs(job, printer)
+                            if (!readyToSubmit) return false
+
+                            var submit = submitWithBusyRetry(job, printer) {
+                                app.ippClient.printRasterBitmaps(
+                                    printer = printer,
+                                    bitmaps = batch.map { it.bitmap },
+                                    dpi = rasterDpi,
+                                    usePclm = usePclm,
+                                    stripHeight = negotiatedIpp.pclmStripHeight,
+                                    jobName = pageLabel,
+                                    options = options,
+                                    tempDir = cacheDir
+                                ) { speedKbps ->
+                                    serviceScope.launch {
+                                        val pct = computeProgressPercent(confirmedCount, totalOutputPages)
+                                        app.repository.savePageCheckpoint(job.id, confirmedCount, pct, speedKbps)
+                                        val livePage = (confirmedCount + 1).coerceAtMost(totalOutputPages)
+                                        updateQueueNotification(
+                                            title = "Printing P.$livePage/$totalOutputPages: ${job.documentName}",
+                                            summary = "${printer.name} • $pct% • ${speedKbps} KB/s • ${options.colorMode.label}",
+                                            details = buildDetailedProgressBody(
+                                                job = job,
+                                                printer = printer,
+                                                stageText = "Streaming ${if (usePclm) "PCLm" else "PWG-Raster"} ($rasterDpi DPI)",
+                                                currentPage = livePage,
+                                                totalPages = totalOutputPages,
+                                                copyIndex = copyIdx,
+                                                speedKbps = speedKbps,
+                                                waitingOthers = waitingOthers
+                                            ),
+                                            progress = pct,
+                                            activeJobId = job.id,
+                                            queueCount = activeQueueCount
+                                        )
+                                    }
+                                }
+                            } ?: return false
+
+                            // Only fall back to direct image/jpeg on FORMAT/CLIENT errors — NEVER on 0x0507 busy!
+                            if (!submit.success && submit.statusCode != 0x0507 && submit.statusCode != 0x0506 && batch.size == 1) {
                                 app.repository.logEvent(
                                     severity = "WARN",
                                     category = "IPP",
-                                    title = "Raster Failed — Trying Direct JPEG",
+                                    title = "Raster Rejected — Trying Direct JPEG",
                                     details = "Raster returned 0x${submit.statusCode.toString(16)} (${submit.statusMessage}). Falling back to image/jpeg for ${printer.name}.",
                                     printerName = printer.name,
                                     documentName = job.documentName
@@ -531,32 +546,78 @@ class PrintQueueForegroundService : Service() {
                                 val jpegTmp = File(cacheDir, "page_${System.currentTimeMillis()}.jpg")
                                 try {
                                     java.io.FileOutputStream(jpegTmp).use { out ->
-                                        rasterPage.bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+                                        batch.first().bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
                                     }
-                                    submit = app.ippClient.printJpegFile(
-                                        printer = printer,
-                                        jpegFile = jpegTmp,
-                                        jobName = pageLabel,
-                                        options = options
-                                    )
+                                    submit = submitWithBusyRetry(job, printer) {
+                                        app.ippClient.printJpegFile(
+                                            printer = printer,
+                                            jpegFile = jpegTmp,
+                                            jobName = pageLabel,
+                                            options = options
+                                        )
+                                    } ?: return false
                                 } finally {
                                     jpegTmp.delete()
                                 }
                             }
+
                             if (!submit.success) {
                                 handleSubmitOrFaultError(job, printer, submit.faultType, "${submit.statusMessage} (0x${submit.statusCode.toString(16)})")
-                                rasterChannel.cancel()
-                                return
+                                return false
                             }
+
                             val confirmed = waitAndVerifyPagePrinted(job, printer, submit.ippJobId)
-                            if (!confirmed) {
-                                rasterChannel.cancel()
-                                return
-                            }
-                            confirmedCount++
+                            if (!confirmed) return false
+
+                            confirmedCount = (confirmedCount + batch.size).coerceAtMost(totalOutputPages)
                             val pct = computeProgressPercent(confirmedCount, totalOutputPages)
                             app.repository.savePageCheckpoint(job.id, confirmedCount, pct, 0)
                             job = job.copy(lastConfirmedPage = confirmedCount, progressPercent = pct)
+                            return true
+                        } finally {
+                            batch.forEach { it.bitmap.recycle() }
+                        }
+                    }
+
+                    for (rasterPage in rasterChannel) {
+                        if (isJobCancelledOrPaused(job.id)) {
+                            rasterPage.bitmap.recycle()
+                            pendingBatch.forEach { it.bitmap.recycle() }
+                            pendingBatch.clear()
+                            rasterChannel.cancel()
+                            return
+                        }
+                        pendingBatch.add(rasterPage)
+                        if (pendingBatch.size >= pagesPerBatch) {
+                            val toSend = pendingBatch.toList()
+                            pendingBatch.clear()
+                            try {
+                                val ok = flushRasterBatch(toSend)
+                                if (!ok) {
+                                    rasterChannel.cancel()
+                                    return
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                val fault = PrintRecoveryStateMachine.classifyNetworkException(e)
+                                handleNetworkInterruption(job, printer, fault, e.message ?: "Connection dropped")
+                                rasterChannel.cancel()
+                                return
+                            }
+                        }
+                    }
+
+                    // Flush any final odd trailing page in Auto-Duplex mode
+                    if (pendingBatch.isNotEmpty()) {
+                        val toSend = pendingBatch.toList()
+                        pendingBatch.clear()
+                        try {
+                            val ok = flushRasterBatch(toSend)
+                            if (!ok) {
+                                rasterChannel.cancel()
+                                return
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -564,21 +625,20 @@ class PrintQueueForegroundService : Service() {
                             handleNetworkInterruption(job, printer, fault, e.message ?: "Connection dropped")
                             rasterChannel.cancel()
                             return
-                        } finally {
-                            rasterPage.bitmap.recycle()
                         }
                     }
                 } finally {
                     rasterChannel.cancel()
                 }
             } else {
-                // Native PDF over IPP or High-Speed RAW Port 9100 — stream per-page checkpoint segments
-                for (pageIndex in targetPageSequence) {
+                // Native PDF over IPP or High-Speed RAW Port 9100 — batch 2 pages per sheet if Auto-Duplex!
+                val pageBatches = targetPageSequence.chunked(pagesPerBatch)
+                for (batchIndices in pageBatches) {
                     if (isJobCancelledOrPaused(job.id)) return
 
-                    val singlePagePdf = app.pdfOptimizer.extractSubsetPdf(
+                    val segmentPdf = app.pdfOptimizer.extractSubsetPdf(
                         sourcePdf = workingFile,
-                        pageIndicesZeroBased = listOf(pageIndex),
+                        pageIndicesZeroBased = batchIndices,
                         paperSize = paperSize,
                         dpi = rasterDpi,
                         grayscale = isGrayscale
@@ -607,38 +667,40 @@ class PrintQueueForegroundService : Service() {
                             app.rawClient.streamFile(
                                 ipAddress = printer.ipAddress,
                                 port = if (printer.port == 631) 9100 else printer.port,
-                                file = singlePagePdf
+                                file = segmentPdf
                             ) { _, _, speedKbps ->
                                 serviceScope.launch {
                                     app.repository.savePageCheckpoint(job.id, confirmedCount, pctBefore, speedKbps)
                                 }
                             }
-                            // Verify SNMP post-page health for RAW 9100
                             val postTelemetry = app.snmpClient.queryPrinterTelemetry(printer.ipAddress)
                             if (postTelemetry.detectedFault != FaultType.NONE) {
                                 handleRecoverableHardwareFault(job, printer, postTelemetry.detectedFault)
                                 return
                             }
                         } else {
-                            val submit = app.ippClient.printPdfFile(
-                                printer = printer,
-                                pdfFile = singlePagePdf,
-                                jobName = "${job.documentName}_p${pageIndex + 1}",
-                                options = options
-                            ) { speedKbps ->
-                                serviceScope.launch {
-                                    app.repository.savePageCheckpoint(job.id, confirmedCount, pctBefore, speedKbps)
+                            if (!waitUntilPrinterAcceptingJobs(job, printer)) return
+                            val submit = submitWithBusyRetry(job, printer) {
+                                app.ippClient.printPdfFile(
+                                    printer = printer,
+                                    pdfFile = segmentPdf,
+                                    jobName = "${job.documentName}_p${batchIndices.first() + 1}",
+                                    options = options
+                                ) { speedKbps ->
+                                    serviceScope.launch {
+                                        app.repository.savePageCheckpoint(job.id, confirmedCount, pctBefore, speedKbps)
+                                    }
                                 }
-                            }
+                            } ?: return
                             if (!submit.success) {
-                                handleSubmitOrFaultError(job, printer, submit.faultType, submit.statusMessage)
+                                handleSubmitOrFaultError(job, printer, submit.faultType, "${submit.statusMessage} (0x${submit.statusCode.toString(16)})")
                                 return
                             }
                             val confirmed = waitAndVerifyPagePrinted(job, printer, submit.ippJobId)
                             if (!confirmed) return
                         }
 
-                        confirmedCount++
+                        confirmedCount = (confirmedCount + batchIndices.size).coerceAtMost(totalOutputPages)
                         val pctAfter = computeProgressPercent(confirmedCount, totalOutputPages)
                         app.repository.savePageCheckpoint(job.id, confirmedCount, pctAfter, 0)
                         job = job.copy(lastConfirmedPage = confirmedCount, progressPercent = pctAfter)
@@ -649,7 +711,7 @@ class PrintQueueForegroundService : Service() {
                         handleNetworkInterruption(job, printer, fault, e.message ?: "Transfer interrupted")
                         return
                     } finally {
-                        singlePagePdf.delete()
+                        segmentPdf.delete()
                     }
                 }
             }
@@ -762,23 +824,85 @@ class PrintQueueForegroundService : Service() {
         return null
     }
 
+    /**
+     * Waits cleanly for single-slot inkjet printers (e.g. Epson EcoTank L6460) to finish
+     * ejecting/finalizing the previous page so the next Print-Job never gets 0x0507 server-error-busy!
+     */
+    private suspend fun waitUntilPrinterAcceptingJobs(
+        job: PrintJobEntity,
+        printer: PrinterProfileEntity
+    ): Boolean {
+        repeat(45) {
+            if (isJobCancelledOrPaused(job.id)) return false
+            val attrs = app.ippClient.getPrinterAttributes(printer)
+            if (attrs.reachable) {
+                if (attrs.faultType != FaultType.NONE && attrs.faultType != FaultType.PRINTER_OFFLINE) {
+                    handleRecoverableHardwareFault(job, printer, attrs.faultType)
+                    return false
+                }
+                if (attrs.printerState == com.hp.jipp.model.PrinterState.idle || attrs.printerState == null) {
+                    return true
+                }
+            }
+            delay(1200L)
+        }
+        return true
+    }
+
+    /**
+     * Automatically retries Print-Job whenever the printer replies 0x0507 (server-error-busy) or
+     * 0x0506 (not-accepting-jobs), waiting until the printer is idle instead of faulting the job!
+     */
+    private suspend fun submitWithBusyRetry(
+        job: PrintJobEntity,
+        printer: PrinterProfileEntity,
+        submitCall: suspend () -> com.swiftprint.pro.engine.ipp.IppJobSubmitResult
+    ): com.swiftprint.pro.engine.ipp.IppJobSubmitResult? {
+        var lastResult: com.swiftprint.pro.engine.ipp.IppJobSubmitResult? = null
+        repeat(30) { attempt ->
+            if (isJobCancelledOrPaused(job.id)) return null
+            val res = submitCall()
+            lastResult = res
+            if (res.success) return res
+            if (res.statusCode != 0x0507 && res.statusCode != 0x0506) {
+                return res
+            }
+            if (attempt == 0) {
+                app.repository.logEvent(
+                    severity = "INFO",
+                    category = "IPP",
+                    title = "Printer Busy — Waiting Automatically",
+                    details = "${printer.name} returned 0x${res.statusCode.toString(16)} (${res.statusMessage}). Waiting for previous page to finish before sending next page...",
+                    printerName = printer.name,
+                    documentName = job.documentName
+                )
+            }
+            // Check for hardware faults (paper out / jam / cover open) while waiting
+            val live = app.healthMonitor.pollPrinter(printer)
+            if (live.faultType != FaultType.NONE && live.faultType != FaultType.PRINTER_OFFLINE && live.faultType != FaultType.PRINTER_BUSY) {
+                handleRecoverableHardwareFault(job, printer, live.faultType)
+                return null
+            }
+            delay(1500L)
+        }
+        return lastResult
+    }
+
     private suspend fun waitAndVerifyPagePrinted(
         job: PrintJobEntity,
         printer: PrinterProfileEntity,
         ippJobId: Int
     ): Boolean {
         if (ippJobId <= 0) {
-            // Printer accepted job without returning job-id; check SNMP quickly
-            val snmp = app.snmpClient.queryPrinterTelemetry(printer.ipAddress)
-            if (snmp.detectedFault != FaultType.NONE) {
-                handleRecoverableHardwareFault(job, printer, snmp.detectedFault)
-                return false
-            }
-            return true
+            // Printer accepted job without returning job-id; wait until printer returns to idle
+            delay(1000L)
+            return waitUntilPrinterAcceptingJobs(job, printer)
         }
 
-        // Poll IPP Get-Job-Attributes & SNMP until page completes or fault triggers (up to 90s per page)
-        repeat(45) {
+        // Poll IPP Get-Job-Attributes until jobState == completed (or hardware fault!)
+        // Do NOT return early on impressionsCompleted >= 1 while jobState is still processing,
+        // because Epson L6460 rejects the next Print-Job with 0x0507 until jobState == completed!
+        repeat(60) {
             if (isJobCancelledOrPaused(job.id)) {
                 app.ippClient.cancelJob(printer, ippJobId)
                 return false
@@ -786,14 +910,18 @@ class PrintQueueForegroundService : Service() {
             val progress = app.ippClient.getJobAttributes(printer, ippJobId)
             val live = app.healthMonitor.pollPrinter(printer)
 
-            if (live.faultType != FaultType.NONE && live.faultType != FaultType.PRINTER_OFFLINE) {
+            if (live.faultType != FaultType.NONE && live.faultType != FaultType.PRINTER_OFFLINE && live.faultType != FaultType.PRINTER_BUSY) {
                 handleRecoverableHardwareFault(job, printer, live.faultType)
                 return false
             }
 
             if (progress.reachable) {
                 when (progress.jobState) {
-                    JobState.completed -> return true
+                    JobState.completed -> {
+                        // Brief settle pause so Epson's single-job IPP slot clears completely
+                        delay(500L)
+                        return true
+                    }
                     JobState.aborted, JobState.canceled -> {
                         handleRecoverableHardwareFault(job, printer, FaultType.UNKNOWN)
                         return false
@@ -804,11 +932,11 @@ class PrintQueueForegroundService : Service() {
                         return false
                     }
                     else -> {
-                        if (progress.impressionsCompleted >= 1) return true
+                        // Still pending/processing — keep waiting smoothly
                     }
                 }
             }
-            delay(2000L)
+            delay(1500L)
         }
         return true
     }
