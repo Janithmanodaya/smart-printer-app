@@ -500,38 +500,60 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun saveCurrentOptionsAsPreset(name: String, iconKey: String = "tune") {
+    fun savePresetAsNew(name: String, iconKey: String = "tune", options: PrintOptions = _draft.value.options) {
         if (name.isBlank()) return
-        val opts = _draft.value.options
         viewModelScope.launch {
             val id = repo.savePreset(
                 PresetEntity(
                     name = name.trim(),
                     iconKey = iconKey,
-                    colorMode = opts.colorMode.name,
-                    duplexMode = opts.duplexMode.name,
-                    paperSize = opts.paperSize.name,
-                    mediaType = opts.mediaType.name,
-                    imageFitMode = opts.imageFitMode.name,
-                    photoVividBoost = opts.photoVividBoost,
-                    quality = opts.quality.name,
-                    compression = opts.compression.name,
-                    nupLayout = opts.nupLayout.name,
-                    copies = opts.copies,
-                    collate = opts.collate,
-                    watermark = opts.watermark.name,
+                    colorMode = options.colorMode.name,
+                    duplexMode = options.duplexMode.name,
+                    paperSize = options.paperSize.name,
+                    mediaType = options.mediaType.name,
+                    imageFitMode = options.imageFitMode.name,
+                    photoVividBoost = options.photoVividBoost,
+                    quality = options.quality.name,
+                    compression = options.compression.name,
+                    nupLayout = options.nupLayout.name,
+                    copies = options.copies.coerceIn(1, 99),
+                    collate = options.collate,
+                    watermark = options.watermark.name,
                     isBuiltIn = false,
                     sortOrder = presets.value.size
                 )
             )
-            _draft.update { it.copy(selectedPresetId = id, selectedPresetName = name.trim()) }
-            postToast("Saved preset: ${name.trim()}")
+            _draft.update {
+                it.copy(
+                    options = options,
+                    selectedPresetId = id,
+                    selectedPresetName = name.trim()
+                )
+            }
+            postToast("Saved new preset: ${name.trim()}")
+        }
+    }
+
+    fun updateExistingPreset(updated: PresetEntity) {
+        viewModelScope.launch {
+            repo.savePreset(updated)
+            _draft.update {
+                it.copy(
+                    options = updated.toPrintOptions(),
+                    selectedPresetId = updated.id,
+                    selectedPresetName = updated.name
+                )
+            }
+            postToast("Updated preset: ${updated.name}")
         }
     }
 
     fun deletePreset(preset: PresetEntity) {
         viewModelScope.launch {
             repo.deletePreset(preset)
+            if (_draft.value.selectedPresetId == preset.id) {
+                _draft.update { it.copy(selectedPresetId = null, selectedPresetName = "Custom") }
+            }
             postToast("Deleted preset: ${preset.name}")
         }
     }

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Print
@@ -177,6 +178,7 @@ fun PresetChipRow(
     presets: List<PresetEntity>,
     selectedPresetId: Long?,
     onSelectPreset: (PresetEntity) -> Unit,
+    onEditPreset: ((PresetEntity) -> Unit)? = null,
     onAddPresetClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -200,7 +202,7 @@ fun PresetChipRow(
                 tonalElevation = if (selected) 3.dp else 0.dp
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = if (onEditPreset != null) 6.dp else 12.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -219,12 +221,34 @@ fun PresetChipRow(
                             overflow = TextOverflow.Ellipsis
                         )
                         val opts = preset.toPrintOptions()
+                        val mediaShort = if (opts.mediaType.isPhotoMedia) opts.mediaType.label else opts.paperSize.label
                         Text(
-                            text = "${opts.colorMode.label} • ${opts.paperSize.label} • ${opts.nupLayout.label}",
+                            text = "${opts.colorMode.label} • $mediaShort • ${opts.copies}x",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (selected) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
+                    }
+                    if (onEditPreset != null) {
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) Color.White.copy(alpha = 0.22f)
+                                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                                )
+                                .clickable { onEditPreset(preset) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Edit preset ${preset.name}",
+                                modifier = Modifier.size(14.dp),
+                                tint = if (selected) Color.White else MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }
@@ -244,13 +268,13 @@ fun PresetChipRow(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
-                            contentDescription = "Save Preset",
+                            contentDescription = "New Preset",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "Save Preset",
+                            text = "New Preset",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary
                         )

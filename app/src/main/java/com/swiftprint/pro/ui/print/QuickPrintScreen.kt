@@ -36,7 +36,6 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.RotateRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -49,10 +48,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,14 +99,16 @@ fun QuickPrintScreen(
     onToggleExcludePage: (Int) -> Unit,
     onRotatePage: (Int) -> Unit,
     onSelectPreset: (PresetEntity) -> Unit,
-    onSavePreset: (String) -> Unit,
+    onUpdatePreset: (PresetEntity) -> Unit,
+    onSaveNewPreset: (name: String, iconKey: String, options: PrintOptions) -> Unit,
+    onDeletePreset: (PresetEntity) -> Unit,
     onUpdateOptions: ((PrintOptions) -> PrintOptions) -> Unit,
     onPrintOrQueue: () -> Unit,
     onSystemPrint: () -> Unit,
     onOpenIdCardTool: () -> Unit
 ) {
-    var showSavePresetDialog by remember { mutableStateOf(false) }
-    var newPresetName by remember { mutableStateOf("") }
+    var showPresetEditor by remember { mutableStateOf(false) }
+    var editingPreset by remember { mutableStateOf<PresetEntity?>(null) }
     var printerDropdownExpanded by remember { mutableStateOf(false) }
 
     val activePrinter = printers.firstOrNull { it.isDefault } ?: printers.firstOrNull()
@@ -413,16 +412,34 @@ fun QuickPrintScreen(
                 }
             }
 
-            // 4. One-Click Saved Presets
+            // 4. One-Click Saved Presets (Tap to apply, pencil icon to rename/edit or save as new!)
             item {
                 Column {
-                    Text("One-Click Presets", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("One-Click Presets", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Tap pencil to edit or save new",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     PresetChipRow(
                         presets = presets,
                         selectedPresetId = draft.selectedPresetId,
                         onSelectPreset = onSelectPreset,
-                        onAddPresetClick = { showSavePresetDialog = true }
+                        onEditPreset = { preset ->
+                            editingPreset = preset
+                            showPresetEditor = true
+                        },
+                        onAddPresetClick = {
+                            editingPreset = null
+                            showPresetEditor = true
+                        }
                     )
                 }
             }
@@ -599,33 +616,29 @@ fun QuickPrintScreen(
         }
     }
 
-    if (showSavePresetDialog) {
-        AlertDialog(
-            onDismissRequest = { showSavePresetDialog = false },
-            title = { Text("Save Quick Preset") },
-            text = {
-                OutlinedTextField(
-                    value = newPresetName,
-                    onValueChange = { newPresetName = it },
-                    label = { Text("Preset Name (e.g. Glossy 4x6 Photo)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+    if (showPresetEditor) {
+        PresetEditorDialog(
+            editingPreset = editingPreset,
+            currentQuickPrintOptions = draft.options,
+            canDelete = presets.size > 1,
+            onSaveChanges = { updated ->
+                onUpdatePreset(updated)
+                showPresetEditor = false
+                editingPreset = null
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSavePreset(newPresetName)
-                        newPresetName = ""
-                        showSavePresetDialog = false
-                    },
-                    enabled = newPresetName.isNotBlank()
-                ) {
-                    Text("Save")
-                }
+            onSaveAsNew = { presetName, iconKey, opts ->
+                onSaveNewPreset(presetName, iconKey, opts)
+                showPresetEditor = false
+                editingPreset = null
             },
-            dismissButton = {
-                TextButton(onClick = { showSavePresetDialog = false }) { Text("Cancel") }
+            onDelete = { toDelete ->
+                onDeletePreset(toDelete)
+                showPresetEditor = false
+                editingPreset = null
+            },
+            onDismiss = {
+                showPresetEditor = false
+                editingPreset = null
             }
         )
     }

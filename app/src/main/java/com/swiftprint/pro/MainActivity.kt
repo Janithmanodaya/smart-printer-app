@@ -232,7 +232,9 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
                     onToggleExcludePage = viewModel::toggleExcludePage,
                     onRotatePage = viewModel::rotatePage90,
                     onSelectPreset = { preset -> viewModel.applyPreset(preset) },
-                    onSavePreset = { name -> viewModel.saveCurrentOptionsAsPreset(name) },
+                    onUpdatePreset = viewModel::updateExistingPreset,
+                    onSaveNewPreset = viewModel::savePresetAsNew,
+                    onDeletePreset = viewModel::deletePreset,
                     onUpdateOptions = viewModel::updateOptions,
                     onPrintOrQueue = {
                         viewModel.enqueueCurrentDraft {
