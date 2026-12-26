@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Bolt
@@ -70,10 +71,12 @@ import androidx.compose.ui.unit.dp
 import com.swiftprint.pro.data.db.PresetEntity
 import com.swiftprint.pro.data.db.PrinterProfileEntity
 import com.swiftprint.pro.data.db.SavedDraftEntity
+import com.swiftprint.pro.data.prefs.BusinessSettings
 import com.swiftprint.pro.domain.PrintOptions
 import com.swiftprint.pro.domain.PrinterLiveStatus
 import com.swiftprint.pro.ui.QuickPrintDraftState
 import com.swiftprint.pro.ui.components.FormatUtils
+import com.swiftprint.pro.ui.components.LiveFinalPrintPreviewCard
 import com.swiftprint.pro.ui.components.PresetChipRow
 import com.swiftprint.pro.ui.components.ShimmerThumbnailPlaceholder
 import com.swiftprint.pro.ui.theme.AmberWarning
@@ -89,6 +92,7 @@ fun QuickPrintScreen(
     draft: QuickPrintDraftState,
     presets: List<PresetEntity>,
     savedDrafts: List<SavedDraftEntity>,
+    businessSettings: BusinessSettings,
     instantQueueEnabled: Boolean,
     onSelectDefaultPrinter: (Long) -> Unit,
     onOpenPrinterManager: () -> Unit,
@@ -159,7 +163,7 @@ fun QuickPrintScreen(
                             color = MaterialTheme.colorScheme.surface,
                             tonalElevation = 2.dp,
                             modifier = Modifier.clickable {
-                                if (printers.size > 1) printerDropdownExpanded = true else onOpenPrinterManager()
+                                if (printers.isNotEmpty()) printerDropdownExpanded = true else onOpenPrinterManager()
                             }
                         ) {
                             Row(
@@ -168,9 +172,9 @@ fun QuickPrintScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(9.dp)
                                         .clip(CircleShape)
-                                        .background(if (isOnline) EmeraldSuccess else AmberWarning)
+                                        .background(if (isOnline) EmeraldSuccess else CoralError)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
@@ -179,7 +183,7 @@ fun QuickPrintScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (printers.size > 1) {
+                                if (printers.isNotEmpty()) {
                                     Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
                                 }
                             }
@@ -189,11 +193,23 @@ fun QuickPrintScreen(
                             onDismissRequest = { printerDropdownExpanded = false }
                         ) {
                             printers.forEach { p ->
+                                val pOnline = liveStatuses[p.id]?.isOnline == true
+                                val pPing = liveStatuses[p.id]?.pingMs ?: -1L
                                 DropdownMenuItem(
                                     text = {
-                                        Column {
-                                            Text(p.name, fontWeight = if (p.isDefault) FontWeight.Bold else FontWeight.Normal)
-                                            Text("${p.ipAddress}:${p.port}", style = MaterialTheme.typography.labelMedium)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (pOnline) EmeraldSuccess else CoralError)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Column {
+                                                Text(p.name, fontWeight = if (p.isDefault) FontWeight.Bold else FontWeight.Normal)
+                                                val stateTxt = if (pOnline && pPing > 0) "Online • $pPing ms" else if (pOnline) "Online" else "Offline"
+                                                Text("${p.ipAddress} • $stateTxt", style = MaterialTheme.typography.labelMedium)
+                                            }
                                         }
                                     },
                                     onClick = {
@@ -202,6 +218,19 @@ fun QuickPrintScreen(
                                     }
                                 )
                             }
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Connect Another Printer", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                    }
+                                },
+                                onClick = {
+                                    printerDropdownExpanded = false
+                                    onOpenPrinterManager()
+                                }
+                            )
                         }
                     }
                 }
@@ -444,7 +473,20 @@ fun QuickPrintScreen(
                 }
             }
 
-            // 5. Organized Print Settings Card (Always-visible B&W/Color + Copies + 3-Tab Advanced Drawer)
+            // 5. LIVE WYSIWYG FINAL PRINT PREVIEW (Updates instantaneously on Preset tap & every setting!)
+            item {
+                LiveFinalPrintPreviewCard(
+                    options = draft.options,
+                    presetName = draft.selectedPresetName,
+                    thumbnails = draft.thumbnails,
+                    excludedPages = draft.excludedPagesZeroBased,
+                    pageRotations = draft.pageRotations,
+                    totalDocPages = draft.primaryDocument?.pageCount ?: 1,
+                    businessSettings = businessSettings
+                )
+            }
+
+            // 6. Organized Print Settings Card (Always-visible B&W/Color + Copies + 3-Tab Advanced Drawer)
             item {
                 QuickOptionsPanel(
                     options = draft.options,

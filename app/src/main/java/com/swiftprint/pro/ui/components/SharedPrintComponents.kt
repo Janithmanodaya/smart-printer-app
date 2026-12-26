@@ -340,6 +340,17 @@ fun RecoveryAlertBanner(
                 if (isManualDuplex) {
                     ManualDuplexFlipIllustration(size = 72.dp)
                     Spacer(Modifier.width(12.dp))
+                } else {
+                    val previewPath = job.optimizedFilePath?.takeIf { it.isNotBlank() } ?: job.cachedFilePath
+                    LivePrintingPageThumbnail(
+                        pdfFilePath = previewPath,
+                        currentPageZeroBased = job.lastConfirmedPage.coerceIn(0, (job.totalPages - 1).coerceAtLeast(0)),
+                        totalPages = job.totalPages,
+                        isActivelyPrinting = false,
+                        width = 56.dp,
+                        height = 78.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(

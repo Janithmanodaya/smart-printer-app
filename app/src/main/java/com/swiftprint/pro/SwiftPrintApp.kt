@@ -96,12 +96,23 @@ class SwiftPrintApp : Application() {
             enableVibration(true)
         }
 
+        val completedChannel = NotificationChannel(
+            CHANNEL_COMPLETED,
+            getString(R.string.channel_completed_name),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = getString(R.string.channel_completed_desc)
+            setShowBadge(true)
+        }
+
         manager.createNotificationChannel(queueChannel)
         manager.createNotificationChannel(alertsChannel)
+        manager.createNotificationChannel(completedChannel)
     }
 
     companion object {
         const val CHANNEL_QUEUE = "swiftprint_queue_channel"
         const val CHANNEL_ALERTS = "swiftprint_alerts_channel"
+        const val CHANNEL_COMPLETED = "swiftprint_completed_channel"
     }
 }

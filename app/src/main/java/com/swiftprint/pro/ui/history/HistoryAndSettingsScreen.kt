@@ -7,6 +7,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -21,7 +22,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.NetworkPing
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
@@ -57,8 +61,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.swiftprint.pro.data.db.PrintHistoryEntity
@@ -66,6 +72,8 @@ import com.swiftprint.pro.data.db.PrinterProfileEntity
 import com.swiftprint.pro.data.prefs.BusinessSettings
 import com.swiftprint.pro.domain.PrinterLiveStatus
 import com.swiftprint.pro.ui.components.FormatUtils
+import com.swiftprint.pro.ui.components.formatRateField
+import com.swiftprint.pro.ui.components.sanitizeDecimalInput
 import com.swiftprint.pro.ui.theme.AmberWarning
 import com.swiftprint.pro.ui.theme.CoralError
 import com.swiftprint.pro.ui.theme.EmeraldSuccess
@@ -81,6 +89,7 @@ fun HistoryAndSettingsScreen(
     settings: BusinessSettings,
     onReprintHistory: (PrintHistoryEntity) -> Unit,
     onOpenAddPrinter: () -> Unit,
+    onRefreshAllPrinters: () -> Unit,
     onSetDefaultPrinter: (Long) -> Unit,
     onSetBackupPrinter: (Long) -> Unit,
     onTestPrinter: (PrinterProfileEntity) -> Unit,
@@ -129,6 +138,7 @@ fun HistoryAndSettingsScreen(
                 printers = printers,
                 liveStatuses = liveStatuses,
                 onOpenAddPrinter = onOpenAddPrinter,
+                onRefreshAll = onRefreshAllPrinters,
                 onSetDefault = onSetDefaultPrinter,
                 onSetBackup = onSetBackupPrinter,
                 onTest = onTestPrinter,
@@ -268,6 +278,7 @@ private fun PrintersManagerTab(
     printers: List<PrinterProfileEntity>,
     liveStatuses: Map<Long, PrinterLiveStatus>,
     onOpenAddPrinter: () -> Unit,
+    onRefreshAll: () -> Unit,
     onSetDefault: (Long) -> Unit,
     onSetBackup: (Long) -> Unit,
     onTest: (PrinterProfileEntity) -> Unit,
@@ -278,19 +289,34 @@ private fun PrintersManagerTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Button(
-                onClick = onOpenAddPrinter,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Scan Wi-Fi or Add Static IP Printer")
+                Button(
+                    onClick = onOpenAddPrinter,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Connect Printer")
+                }
+                OutlinedButton(
+                    onClick = onRefreshAll,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Check All")
+                }
             }
         }
 
         items(printers, key = { it.id }) { printer ->
             val live = liveStatuses[printer.id]
+            val isOnline = live?.isOnline == true
+            val pingMs = live?.pingMs ?: -1L
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -298,10 +324,11 @@ private fun PrintersManagerTab(
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Print,
-                            contentDescription = null,
-                            tint = if (live?.isOnline == true) EmeraldSuccess else MaterialTheme.colorScheme.primary
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(if (isOnline) EmeraldSuccess else CoralError)
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -311,9 +338,9 @@ private fun PrintersManagerTab(
                                     Spacer(Modifier.width(6.dp))
                                     Surface(shape = RoundedCornerShape(6.dp), color = IndigoPrimary.copy(alpha = 0.14f)) {
                                         Text(
-                                            "PRIMARY",
+                                            "ACTIVE",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = IndigoPrimary,
+                                            color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                         )
                                     }
@@ -330,10 +357,15 @@ private fun PrintersManagerTab(
                                     }
                                 }
                             }
+                            val statusText = when {
+                                isOnline && pingMs > 0 -> "Online • $pingMs ms"
+                                isOnline -> "Online"
+                                else -> "Offline"
+                            }
                             Text(
-                                "${printer.ipAddress}:${printer.port} • ${printer.protocolEnum().label}",
+                                "${printer.ipAddress}:${printer.port} • $statusText",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (isOnline) EmeraldSuccess else CoralError
                             )
                         }
                         IconButton(onClick = { onTest(printer) }) {
@@ -346,10 +378,10 @@ private fun PrintersManagerTab(
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!printer.isDefault) {
-                            OutlinedButton(onClick = { onSetDefault(printer.id) }, modifier = Modifier.weight(1f)) {
+                            Button(onClick = { onSetDefault(printer.id) }, modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Set Primary")
+                                Text("Use Printer")
                             }
                         }
                         if (!printer.isBackup) {
@@ -380,10 +412,11 @@ private fun BusinessSettingsTab(
     }
 
     var currency by remember(settings.currencySymbol) { mutableStateOf(settings.currencySymbol) }
-    var bwCost by remember(settings.bwCostPerPage) { mutableStateOf(settings.bwCostPerPage.toString()) }
-    var colorCost by remember(settings.colorCostPerPage) { mutableStateOf(settings.colorCostPerPage.toString()) }
-    var bwSell by remember(settings.bwSellPricePerPage) { mutableStateOf(settings.bwSellPricePerPage.toString()) }
-    var colorSell by remember(settings.colorSellPricePerPage) { mutableStateOf(settings.colorSellPricePerPage.toString()) }
+    var bwCost by remember(settings.bwCostPerPage) { mutableStateOf(formatRateField(settings.bwCostPerPage)) }
+    var colorCost by remember(settings.colorCostPerPage) { mutableStateOf(formatRateField(settings.colorCostPerPage)) }
+    var bwSell by remember(settings.bwSellPricePerPage) { mutableStateOf(formatRateField(settings.bwSellPricePerPage)) }
+    var colorSell by remember(settings.colorSellPricePerPage) { mutableStateOf(formatRateField(settings.colorSellPricePerPage)) }
+    var pricingError by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -447,7 +480,7 @@ private fun BusinessSettingsTab(
                     Text("Cost & Shop Revenue Rates", style = MaterialTheme.typography.titleSmall)
                     OutlinedTextField(
                         value = currency,
-                        onValueChange = { currency = it },
+                        onValueChange = { currency = it.take(6) },
                         label = { Text("Currency (e.g. LKR, $, EUR)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -455,15 +488,17 @@ private fun BusinessSettingsTab(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = bwCost,
-                            onValueChange = { bwCost = it },
-                            label = { Text("B&W Cost") },
+                            onValueChange = { bwCost = sanitizeDecimalInput(it); pricingError = null },
+                            label = { Text("B&W Cost / pg") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
                             value = colorCost,
-                            onValueChange = { colorCost = it },
-                            label = { Text("Color Cost") },
+                            onValueChange = { colorCost = sanitizeDecimalInput(it); pricingError = null },
+                            label = { Text("Color Cost / pg") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -471,28 +506,44 @@ private fun BusinessSettingsTab(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = bwSell,
-                            onValueChange = { bwSell = it },
-                            label = { Text("B&W Price") },
+                            onValueChange = { bwSell = sanitizeDecimalInput(it); pricingError = null },
+                            label = { Text("B&W Price / pg") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
                             value = colorSell,
-                            onValueChange = { colorSell = it },
-                            label = { Text("Color Price") },
+                            onValueChange = { colorSell = sanitizeDecimalInput(it); pricingError = null },
+                            label = { Text("Color Price / pg") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    val bwP = ((bwSell.toDoubleOrNull() ?: 0.0) - (bwCost.toDoubleOrNull() ?: 0.0)).coerceAtLeast(0.0)
+                    val colP = ((colorSell.toDoubleOrNull() ?: 0.0) - (colorCost.toDoubleOrNull() ?: 0.0)).coerceAtLeast(0.0)
+                    val sym = currency.trim().ifEmpty { "LKR" }
+                    Text(
+                        text = "Profit/Page → B&W: $sym ${formatRateField(bwP)} • Color: $sym ${formatRateField(colP)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = EmeraldSuccess,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (pricingError != null) {
+                        Text(pricingError!!, style = MaterialTheme.typography.labelMedium, color = CoralError)
+                    }
                     Button(
                         onClick = {
-                            onUpdatePricing(
-                                currency,
-                                bwCost.toDoubleOrNull() ?: settings.bwCostPerPage,
-                                colorCost.toDoubleOrNull() ?: settings.colorCostPerPage,
-                                bwSell.toDoubleOrNull() ?: settings.bwSellPricePerPage,
-                                colorSell.toDoubleOrNull() ?: settings.colorSellPricePerPage
-                            )
+                            val bC = bwCost.toDoubleOrNull()
+                            val cC = colorCost.toDoubleOrNull()
+                            val bS = bwSell.toDoubleOrNull()
+                            val cS = colorSell.toDoubleOrNull()
+                            if (bC == null || cC == null || bS == null || cS == null) {
+                                pricingError = "Enter valid numbers in all 4 cost/price fields."
+                            } else {
+                                onUpdatePricing(sym, bC, cC, bS, cS)
+                            }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {

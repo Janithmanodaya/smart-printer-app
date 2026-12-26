@@ -10,6 +10,7 @@ import com.swiftprint.pro.engine.discovery.StaticIpValidator
 import com.swiftprint.pro.engine.ipp.JippPrintClient
 import com.swiftprint.pro.engine.snmp.SnmpPrinterClient
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
 class PrinterHealthMonitor(
@@ -17,6 +18,12 @@ class PrinterHealthMonitor(
     private val ippClient: JippPrintClient,
     private val snmpClient: SnmpPrinterClient
 ) {
+    suspend fun pollAllPrinters(printers: List<PrinterProfileEntity>): List<PrinterLiveStatus> = coroutineScope {
+        printers.map { printer ->
+            async { pollPrinter(printer) }
+        }.awaitAll()
+    }
+
     suspend fun pollPrinter(printer: PrinterProfileEntity): PrinterLiveStatus = coroutineScope {
         val isRawOnly = printer.protocolEnum() == PrintProtocol.RAW_9100
 

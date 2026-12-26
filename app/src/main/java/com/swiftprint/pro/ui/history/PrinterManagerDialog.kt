@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
@@ -48,6 +49,7 @@ import com.swiftprint.pro.ui.theme.EmeraldSuccess
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PrinterManagerDialog(
+    savedPrinterIps: Set<String>,
     discoveredPrinters: List<DiscoveredPrinter>,
     isScanning: Boolean,
     onStartScan: () -> Unit,
@@ -114,6 +116,7 @@ fun PrinterManagerDialog(
                         if (discoveredPrinters.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
                             discoveredPrinters.forEach { d ->
+                                val alreadySaved = d.hostAddress in savedPrinterIps
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.surface,
@@ -122,7 +125,7 @@ fun PrinterManagerDialog(
                                         .padding(vertical = 3.dp)
                                         .clickable {
                                             onAddDiscovered(d)
-                                            onDismiss()
+                                            statusFeedback = true to "Connected & saved ${d.name} (${d.hostAddress})"
                                         }
                                 ) {
                                     Row(
@@ -132,7 +135,7 @@ fun PrinterManagerDialog(
                                         Icon(
                                             Icons.Default.Print,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
+                                            tint = if (alreadySaved) EmeraldSuccess else MaterialTheme.colorScheme.primary
                                         )
                                         Spacer(Modifier.width(8.dp))
                                         Column(modifier = Modifier.weight(1f)) {
@@ -143,7 +146,15 @@ fun PrinterManagerDialog(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        Icon(Icons.Default.Add, contentDescription = "Add")
+                                        if (alreadySaved) {
+                                            Icon(
+                                                Icons.Default.CheckCircle,
+                                                contentDescription = "Connected",
+                                                tint = EmeraldSuccess
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.Add, contentDescription = "Add")
+                                        }
                                     }
                                 }
                             }
@@ -219,7 +230,10 @@ fun PrinterManagerDialog(
                     val port = portText.toIntOrNull() ?: if (protocol == PrintProtocol.RAW_9100) 9100 else 631
                     onAddStaticIp(name, ip, port, ippPath, protocol) { ok, msg ->
                         statusFeedback = ok to msg
-                        if (ok) onDismiss()
+                        if (ok) {
+                            name = ""
+                            ip = ""
+                        }
                     }
                 },
                 enabled = ip.isNotBlank()
@@ -228,7 +242,7 @@ fun PrinterManagerDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(onClick = onDismiss) { Text("Done") }
         }
     )
 }

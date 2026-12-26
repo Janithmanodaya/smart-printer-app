@@ -56,38 +56,54 @@ class SwiftPrintRepository(
     }
 
     fun observeDashboardMetrics(): Flow<DashboardMetrics> {
-        val todayStart = startOfTodayMillis()
-        val monthStart = startOfMonthMillis()
-        val countsFlow = combine(
-            historyDao.observePagesSince(todayStart),
-            historyDao.observePagesSince(monthStart),
-            historyDao.observeColorPagesSince(monthStart),
-            historyDao.observeBwPagesSince(monthStart),
-            jobDao.observeQueueDepth()
-        ) { todayPages, monthPages, monthColor, monthBw, queueDepth ->
-            CountsBundle(todayPages, monthPages, monthColor, monthBw, queueDepth)
-        }
-        val financialsFlow = combine(
-            historyDao.observeCostSince(todayStart),
-            historyDao.observeRevenueSince(todayStart),
-            historyDao.observeCostSince(monthStart),
-            historyDao.observeRevenueSince(monthStart),
-            historyDao.observeTotalFaultsRecovered()
-        ) { todayCost, todayRev, monthCost, monthRev, faultsRecovered ->
-            FinancialBundle(todayCost, todayRev, monthCost, monthRev, faultsRecovered)
-        }
-        return combine(countsFlow, financialsFlow, settingsFlow) { counts, fin, settings ->
+        return combine(
+            historyDao.observeAll(),
+            jobDao.observeQueueDepth(),
+            settingsFlow
+        ) { allHistory, queueDepth, settings ->
+            val todayStart = startOfTodayMillis()
+            val monthStart = startOfMonthMillis()
+
+            // Track ALL jobs that physically printed >= 1 page (including COMPLETED, System Print, and partial prints)
+            val printedEntries = allHistory.filter { it.pagesPrinted > 0 }
+            val todayEntries = printedEntries.filter { it.timestamp >= todayStart }
+            val monthEntries = printedEntries.filter { it.timestamp >= monthStart }
+
+            val todayPages = todayEntries.sumOf { it.pagesPrinted * it.copies.coerceAtLeast(1) }
+            val monthPages = monthEntries.sumOf { it.pagesPrinted * it.copies.coerceAtLeast(1) }
+            val monthColor = monthEntries.filter { it.isColor }.sumOf { it.pagesPrinted * it.copies.coerceAtLeast(1) }
+            val monthBw = monthEntries.filter { !it.isColor }.sumOf { it.pagesPrinted * it.copies.coerceAtLeast(1) }
+            val faultsRecovered = allHistory.sumOf { it.faultsRecovered }
+
+            // Compute live cost & revenue using the user's current configured rates for immediate accuracy
+            val todayCost = todayEntries.sumOf { e ->
+                val sheets = e.pagesPrinted * e.copies.coerceAtLeast(1)
+                sheets * (if (e.isColor) settings.colorCostPerPage else settings.bwCostPerPage)
+            }
+            val todayRev = todayEntries.sumOf { e ->
+                val sheets = e.pagesPrinted * e.copies.coerceAtLeast(1)
+                sheets * (if (e.isColor) settings.colorSellPricePerPage else settings.bwSellPricePerPage)
+            }
+            val monthCost = monthEntries.sumOf { e ->
+                val sheets = e.pagesPrinted * e.copies.coerceAtLeast(1)
+                sheets * (if (e.isColor) settings.colorCostPerPage else settings.bwCostPerPage)
+            }
+            val monthRev = monthEntries.sumOf { e ->
+                val sheets = e.pagesPrinted * e.copies.coerceAtLeast(1)
+                sheets * (if (e.isColor) settings.colorSellPricePerPage else settings.bwSellPricePerPage)
+            }
+
             DashboardMetrics(
-                todayPages = counts.todayPages,
-                monthPages = counts.monthPages,
-                monthColorPages = counts.monthColor,
-                monthBwPages = counts.monthBw,
-                queueDepth = counts.queueDepth,
-                faultsRecovered = fin.faultsRecovered,
-                todayCost = fin.todayCost,
-                todayRevenue = fin.todayRev,
-                monthCost = fin.monthCost,
-                monthRevenue = fin.monthRev,
+                todayPages = todayPages,
+                monthPages = monthPages,
+                monthColorPages = monthColor,
+                monthBwPages = monthBw,
+                queueDepth = queueDepth,
+                faultsRecovered = faultsRecovered,
+                todayCost = todayCost,
+                todayRevenue = todayRev,
+                monthCost = monthCost,
+                monthRevenue = monthRev,
                 currencySymbol = settings.currencySymbol
             )
         }
@@ -304,6 +320,47 @@ class SwiftPrintRepository(
         )
     }
 
+    suspend fun recordSystemPrintHistory(
+        documentName: String,
+        sourceUri: String,
+        cachedFilePath: String,
+        printerName: String,
+        presetName: String,
+        pagesPrinted: Int,
+        copies: Int,
+        isColor: Boolean,
+        fileSizeBytes: Long
+    ) {
+        val settings = settingsFlow.first()
+        val safePages = pagesPrinted.coerceAtLeast(1)
+        val safeCopies = copies.coerceIn(1, 99)
+        val totalSheets = safePages * safeCopies
+        val unitCost = if (isColor) settings.colorCostPerPage else settings.bwCostPerPage
+        val unitRev = if (isColor) settings.colorSellPricePerPage else settings.bwSellPricePerPage
+        historyDao.insert(
+            PrintHistoryEntity(
+                jobId = 0L,
+                documentName = documentName,
+                sourceUri = sourceUri,
+                cachedFilePath = cachedFilePath,
+                printerName = printerName,
+                presetName = presetName,
+                pagesPrinted = safePages,
+                copies = safeCopies,
+                isColor = isColor,
+                status = JobStatus.COMPLETED.name,
+                estimatedCost = totalSheets * unitCost,
+                estimatedRevenue = totalSheets * unitRev,
+                currencySymbol = settings.currencySymbol,
+                originalSizeBytes = fileSizeBytes,
+                optimizedSizeBytes = fileSizeBytes,
+                durationSeconds = 2L,
+                faultsRecovered = 0,
+                timestamp = System.currentTimeMillis()
+            )
+        )
+    }
+
     suspend fun getAllHistory(): List<PrintHistoryEntity> = historyDao.getAll()
     suspend fun clearHistory() = historyDao.clearAll()
 
@@ -424,20 +481,4 @@ class SwiftPrintRepository(
         set(Calendar.SECOND, 0)
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
-
-    private data class CountsBundle(
-        val todayPages: Int,
-        val monthPages: Int,
-        val monthColor: Int,
-        val monthBw: Int,
-        val queueDepth: Int
-    )
-
-    private data class FinancialBundle(
-        val todayCost: Double,
-        val todayRev: Double,
-        val monthCost: Double,
-        val monthRev: Double,
-        val faultsRecovered: Int
-    )
 }

@@ -5,4 +5,6 @@
     <string name="channel_queue_desc">Live background print queue progress and job status</string>
     <string name="channel_alerts_name">Printer Recovery Alerts</string>
     <string name="channel_alerts_desc">Paper empty, jam, cover open, and Wi-Fi recovery alerts</string>
+    <string name="channel_completed_name">Completed Print Receipts</string>
+    <string name="channel_completed_desc">Summary notifications when background print jobs finish</string>
 </resources>

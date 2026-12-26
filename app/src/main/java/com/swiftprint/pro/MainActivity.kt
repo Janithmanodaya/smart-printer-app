@@ -43,6 +43,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.swiftprint.pro.ui.SwiftPrintViewModel
+import com.swiftprint.pro.ui.components.EditPricingDialog
 import com.swiftprint.pro.ui.dashboard.DashboardScreen
 import com.swiftprint.pro.ui.history.HistoryAndSettingsScreen
 import com.swiftprint.pro.ui.history.PrinterManagerDialog
@@ -134,6 +135,7 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
 
     var showPrinterDialog by remember { mutableStateOf(false) }
     var showIdCardDialog by remember { mutableStateOf(false) }
+    var showPricingDialog by remember { mutableStateOf(false) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -207,6 +209,7 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
                     onOpenIdCardTool = { showIdCardDialog = true },
                     onBatchQueueClick = { navigateToTab(BottomTab.QUEUE) },
                     onOpenQueueTab = { navigateToTab(BottomTab.QUEUE) },
+                    onEditPricingClick = { showPricingDialog = true },
                     onResumeInterrupted = {
                         viewModel.resumeInterruptedQueue()
                         navigateToTab(BottomTab.QUEUE)
@@ -222,6 +225,7 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
                     draft = draft,
                     presets = presets,
                     savedDrafts = savedDrafts,
+                    businessSettings = settings,
                     instantQueueEnabled = settings.instantQueueOnPresetTap,
                     onSelectDefaultPrinter = viewModel::setDefaultPrinter,
                     onOpenPrinterManager = { showPrinterDialog = true },
@@ -276,6 +280,7 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
                         navigateToTab(BottomTab.QUEUE)
                     },
                     onOpenAddPrinter = { showPrinterDialog = true },
+                    onRefreshAllPrinters = viewModel::refreshAllPrintersStatus,
                     onSetDefaultPrinter = viewModel::setDefaultPrinter,
                     onSetBackupPrinter = viewModel::setBackupPrinter,
                     onTestPrinter = viewModel::testPrinterConnection,
@@ -289,6 +294,7 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
 
     if (showPrinterDialog) {
         PrinterManagerDialog(
+            savedPrinterIps = printers.map { it.ipAddress }.toSet(),
             discoveredPrinters = discoveredPrinters,
             isScanning = isScanning,
             onStartScan = viewModel::startPrinterDiscovery,
@@ -311,12 +317,23 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
         )
     }
 
+    if (showPricingDialog) {
+        EditPricingDialog(
+            settings = settings,
+            onSave = viewModel::updatePricing,
+            onDismiss = { showPricingDialog = false }
+        )
+    }
+
     if (sharedUris.isNotEmpty()) {
         ShareToQueueOverlay(
             fileCount = sharedUris.size,
             presets = presets,
-            onConfirmQueue = { preset ->
-                viewModel.enqueueSharedWithPreset(preset)
+            lastUsedPresetId = draft.selectedPresetId,
+            lastUsedPresetName = draft.selectedPresetName,
+            lastUsedOptions = draft.options,
+            onConfirmQueue = { presetId, presetName, opts ->
+                viewModel.enqueueSharedWithOptions(presetId, presetName, opts)
                 navigateToTab(BottomTab.QUEUE)
             },
             onDismiss = viewModel::dismissShareOverlay

@@ -59,10 +59,18 @@ class RawPort9100Client {
 
 /**
  * Optional Android System PrintManager fallback for proprietary printer plugins.
+ * Invokes [onPrintWritten] when Android writes the PDF to the print spooler so
+ * page counts, cost, and revenue stay accurately tracked.
  */
 object SystemPrintFallbackHelper {
-    fun launchSystemPrint(context: Context, pdfFile: File, jobName: String) {
+    fun launchSystemPrint(
+        context: Context,
+        pdfFile: File,
+        jobName: String,
+        onPrintWritten: () -> Unit = {}
+    ) {
         val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+        var reported = false
         val adapter = object : PrintDocumentAdapter() {
             override fun onLayout(
                 oldAttributes: PrintAttributes?,
@@ -99,6 +107,10 @@ object SystemPrintFallbackHelper {
                         }
                     }
                     callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                    if (!reported) {
+                        reported = true
+                        onPrintWritten()
+                    }
                 } catch (e: Exception) {
                     callback?.onWriteFailed(e.message ?: "Failed writing PDF")
                 }

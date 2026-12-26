@@ -15,12 +15,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
@@ -65,6 +68,7 @@ import com.swiftprint.pro.domain.PrinterLiveStatus
 import com.swiftprint.pro.ui.components.ActivePrintingPaperFeedAnimation
 import com.swiftprint.pro.ui.components.FormatUtils
 import com.swiftprint.pro.ui.components.InkLevelBars
+import com.swiftprint.pro.ui.components.LivePrintingPageThumbnail
 import com.swiftprint.pro.ui.components.PulsingFaultStatusPill
 import com.swiftprint.pro.ui.theme.AmberWarning
 import com.swiftprint.pro.ui.theme.CoralError
@@ -86,6 +90,7 @@ fun DashboardScreen(
     onOpenIdCardTool: () -> Unit,
     onBatchQueueClick: () -> Unit,
     onOpenQueueTab: () -> Unit,
+    onEditPricingClick: () -> Unit,
     onResumeInterrupted: () -> Unit,
     onDismissInterrupted: () -> Unit
 ) {
@@ -191,6 +196,7 @@ fun DashboardScreen(
             LivePrinterStatusCard(
                 activePrinter = activePrinter,
                 allPrinters = printers,
+                liveStatuses = liveStatuses,
                 liveStatus = liveStatus,
                 isPolling = isPollingPrinter,
                 onSelectPrinter = onSelectDefaultPrinter,
@@ -213,7 +219,15 @@ fun DashboardScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ActivePrintingPaperFeedAnimation(size = 54.dp)
+                        val previewPath = activeJob.optimizedFilePath?.takeIf { it.isNotBlank() } ?: activeJob.cachedFilePath
+                        LivePrintingPageThumbnail(
+                            pdfFilePath = previewPath,
+                            currentPageZeroBased = activeJob.lastConfirmedPage.coerceIn(0, (activeJob.totalPages - 1).coerceAtLeast(0)),
+                            totalPages = activeJob.totalPages,
+                            isActivelyPrinting = activeJob.statusEnum() == JobStatus.PRINTING,
+                            width = 52.dp,
+                            height = 72.dp
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -223,7 +237,7 @@ fun DashboardScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Page ${activeJob.lastConfirmedPage}/${activeJob.totalPages} • ${activeJob.progressPercent}%",
+                                text = "Printing Page ${(activeJob.lastConfirmedPage + 1).coerceAtMost(activeJob.totalPages)} of ${activeJob.totalPages} • ${activeJob.progressPercent}%",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -369,18 +383,48 @@ fun DashboardScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.TrendingUp,
-                            contentDescription = null,
-                            tint = EmeraldSuccess,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Cost & Shop Revenue Estimator",
-                            style = MaterialTheme.typography.titleSmall
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.TrendingUp,
+                                contentDescription = null,
+                                tint = EmeraldSuccess,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Cost & Shop Revenue",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.clickable { onEditPricingClick() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = "Edit printing rates",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Edit Rates",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(modifier = Modifier.fillMaxWidth()) {
@@ -431,6 +475,7 @@ fun DashboardScreen(
 private fun LivePrinterStatusCard(
     activePrinter: PrinterProfileEntity?,
     allPrinters: List<PrinterProfileEntity>,
+    liveStatuses: Map<Long, PrinterLiveStatus>,
     liveStatus: PrinterLiveStatus?,
     isPolling: Boolean,
     onSelectPrinter: (Long) -> Unit,
@@ -474,11 +519,7 @@ private fun LivePrinterStatusCard(
         } else {
             val isOnline = liveStatus?.isOnline == true
             val hasFault = liveStatus != null && liveStatus.faultType != FaultType.NONE && isOnline
-            val dotColor = when {
-                hasFault -> AmberWarning
-                isOnline -> EmeraldSuccess
-                else -> CoralError
-            }
+            val dotColor = if (isOnline) EmeraldSuccess else CoralError
 
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -531,11 +572,23 @@ private fun LivePrinterStatusCard(
                             onDismissRequest = { switcherExpanded = false }
                         ) {
                             allPrinters.forEach { p ->
+                                val pOnline = liveStatuses[p.id]?.isOnline == true
+                                val pPing = liveStatuses[p.id]?.pingMs ?: -1L
                                 DropdownMenuItem(
                                     text = {
-                                        Column {
-                                            Text(p.name, fontWeight = if (p.isDefault) FontWeight.Bold else FontWeight.Normal)
-                                            Text("${p.ipAddress} • ${p.protocolEnum().label}", style = MaterialTheme.typography.labelMedium)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (pOnline) EmeraldSuccess else CoralError)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Column {
+                                                Text(p.name, fontWeight = if (p.isDefault) FontWeight.Bold else FontWeight.Normal)
+                                                val stateTxt = if (pOnline && pPing > 0) "Online • $pPing ms" else if (pOnline) "Online" else "Offline"
+                                                Text("${p.ipAddress} • $stateTxt", style = MaterialTheme.typography.labelMedium)
+                                            }
                                         }
                                     },
                                     onClick = {
@@ -544,6 +597,19 @@ private fun LivePrinterStatusCard(
                                     }
                                 )
                             }
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Connect Another Printer", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                    }
+                                },
+                                onClick = {
+                                    switcherExpanded = false
+                                    onAddPrinter()
+                                }
+                            )
                         }
                     }
 
@@ -558,6 +624,74 @@ private fun LivePrinterStatusCard(
 
                 Spacer(Modifier.height(14.dp))
                 InkLevelBars(supplies = liveStatus?.inkLevels ?: emptyList())
+
+                // Seamless 1-Tap Multi-Printer Switcher Strip (with Live Green / Red Online Dots!)
+                Spacer(Modifier.height(14.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(allPrinters, key = { it.id }) { p ->
+                        val pOnline = liveStatuses[p.id]?.isOnline == true
+                        val selected = p.id == activePrinter.id
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onSelectPrinter(p.id) },
+                            shape = RoundedCornerShape(50),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (pOnline) EmeraldSuccess else CoralError)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = p.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    item(key = "add_another_printer") {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onAddPrinter() },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = "Add printer",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "Add Printer",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if (liveStatus?.totalHardwarePages != null) {
                     Spacer(Modifier.height(10.dp))

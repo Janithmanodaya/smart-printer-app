@@ -48,6 +48,7 @@ import com.swiftprint.pro.data.db.PrintJobEntity
 import com.swiftprint.pro.domain.JobStatus
 import com.swiftprint.pro.ui.components.ActivePrintingPaperFeedAnimation
 import com.swiftprint.pro.ui.components.FormatUtils
+import com.swiftprint.pro.ui.components.LivePrintingPageThumbnail
 import com.swiftprint.pro.ui.components.OptimizationProgressRing
 import com.swiftprint.pro.ui.components.RecoveryAlertBanner
 import com.swiftprint.pro.ui.theme.AmberWarning
@@ -225,34 +226,47 @@ private fun ActivePrintingJobCard(
     onCancel: () -> Unit
 ) {
     val status = job.statusEnum()
+    val previewFilePath = job.optimizedFilePath?.takeIf { it.isNotBlank() } ?: job.cachedFilePath
+    val activePageIndex = job.lastConfirmedPage.coerceIn(0, (job.totalPages - 1).coerceAtLeast(0))
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (status == JobStatus.OPTIMIZING) {
-                    OptimizationProgressRing(progressPercent = job.progressPercent, size = 62.dp)
+                    OptimizationProgressRing(progressPercent = job.progressPercent, size = 66.dp)
                 } else {
-                    ActivePrintingPaperFeedAnimation(size = 62.dp)
+                    LivePrintingPageThumbnail(
+                        pdfFilePath = previewFilePath,
+                        currentPageZeroBased = activePageIndex,
+                        totalPages = job.totalPages,
+                        isActivelyPrinting = status == JobStatus.PRINTING,
+                        width = 66.dp,
+                        height = 92.dp
+                    )
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = IndigoPrimary.copy(alpha = 0.14f)
+                        color = (if (status == JobStatus.PRINTING) EmeraldSuccess else IndigoPrimary).copy(alpha = 0.16f)
                     ) {
                         Text(
-                            text = status.label.uppercase(),
+                            text = if (status == JobStatus.PRINTING) {
+                                "PRINTING PAGE ${activePageIndex + 1} OF ${job.totalPages}"
+                            } else {
+                                status.label.uppercase()
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            color = IndigoPrimary,
+                            color = if (status == JobStatus.PRINTING) EmeraldSuccess else MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(5.dp))
                     Text(
                         text = job.documentName,
                         style = MaterialTheme.typography.titleMedium,

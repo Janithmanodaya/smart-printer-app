@@ -66,8 +66,9 @@ class PrintQueueForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundSafe(
             buildQueueNotification(
-                title = "SwiftPrint Pro Queue",
-                content = "Preparing background print engine...",
+                title = "SwiftPrint Pro Background Queue",
+                summary = "Preparing print engine...",
+                details = "Background print service active with WakeLock & WifiLock protection.",
                 progress = -1
             )
         )
@@ -79,7 +80,13 @@ class PrintQueueForegroundService : Service() {
             when (action) {
                 ACTION_PAUSE_QUEUE -> {
                     app.preferences.setQueueGloballyPaused(true)
-                    updateQueueNotification("Print Queue Paused", "Tap to resume printing", -1)
+                    updateQueueNotification(
+                        title = "Print Queue Paused",
+                        summary = "Tap Resume to continue background printing",
+                        details = "Background print queue is paused by user.\nAll page checkpoints are safely saved.",
+                        progress = -1,
+                        isPaused = true
+                    )
                 }
                 ACTION_RESUME_QUEUE -> {
                     app.preferences.setQueueGloballyPaused(false)
@@ -163,7 +170,13 @@ class PrintQueueForegroundService : Service() {
         while (serviceScope.isActive) {
             val settings = app.repository.settingsFlow.first()
             if (settings.queueGloballyPaused) {
-                updateQueueNotification("Print Queue Paused", "Waiting for user to resume queue", -1)
+                updateQueueNotification(
+                    title = "Print Queue Paused",
+                    summary = "Waiting for user to resume queue",
+                    details = "Queue is paused. Tap Resume in notification or app to continue printing.",
+                    progress = -1,
+                    isPaused = true
+                )
                 delay(1500L)
                 continue
             }
@@ -176,10 +189,14 @@ class PrintQueueForegroundService : Service() {
                     stopSelf()
                     return
                 } else {
+                    val first = stillPending.first()
                     updateQueueNotification(
-                        "SwiftPrint Pro — Action Needed",
-                        "${stillPending.size} job(s) paused awaiting recovery",
-                        -1
+                        title = "Action Needed: ${first.documentName}",
+                        summary = "${stillPending.size} job(s) paused at checkpoint",
+                        details = "Paused at Page ${first.lastConfirmedPage}/${first.totalPages} on ${first.printerName}.\nReason: ${first.faultMessage.ifBlank { first.faultEnum().title }}",
+                        progress = first.progressPercent,
+                        activeJobId = first.id,
+                        isPaused = true
                     )
                     delay(3000L)
                     continue
@@ -230,6 +247,9 @@ class PrintQueueForegroundService : Service() {
         val settings = app.repository.settingsFlow.first()
         val options = job.toPrintOptions()
 
+        val activeQueueCount = app.repository.activeQueueFlow.first().size
+        val waitingOthers = (activeQueueCount - 1).coerceAtLeast(0)
+
         // ---- STEP 1: OPTIMIZATION (WITH 5-DAY DRAFT CACHE HIT CHECK) ----
         val optCacheKey = buildOptimizationCacheKey(job, options)
         val cachedOptimizedDraft = if (job.sourceContentHash.isNotBlank()) {
@@ -253,14 +273,42 @@ class PrintQueueForegroundService : Service() {
                 totalPages = cachedOptimizedDraft.pageCount.coerceAtLeast(1)
             )
             updateQueueNotification(
-                "Instant Cache Hit: ${job.documentName}",
-                "Reusing 5-day compressed draft (skipped re-compression)",
-                25
+                title = "Instant Cache Hit: ${job.documentName}",
+                summary = "${printer.name} • Skipping re-compression (5-day draft)",
+                details = buildDetailedProgressBody(
+                    job = job,
+                    printer = printer,
+                    stageText = "Reusing 5-day pre-compressed draft (0s optimize)",
+                    currentPage = job.lastConfirmedPage + 1,
+                    totalPages = job.totalPages,
+                    copyIndex = 1,
+                    speedKbps = 0,
+                    waitingOthers = waitingOthers
+                ),
+                progress = 25,
+                activeJobId = job.id,
+                queueCount = activeQueueCount
             )
             cachedOptFile
         } else {
             app.repository.updateJobStatus(job.id, JobStatus.OPTIMIZING)
-            updateQueueNotification("Optimizing ${job.documentName}", "Compressing & preparing pages...", 10)
+            updateQueueNotification(
+                title = "Optimizing: ${job.documentName}",
+                summary = "${printer.name} • Compressing ${job.totalPages} page(s)...",
+                details = buildDetailedProgressBody(
+                    job = job,
+                    printer = printer,
+                    stageText = "Smart PDF Optimizer (${options.compression.label})",
+                    currentPage = 1,
+                    totalPages = job.totalPages,
+                    copyIndex = 1,
+                    speedKbps = 0,
+                    waitingOthers = waitingOthers
+                ),
+                progress = 10,
+                activeJobId = job.id,
+                queueCount = activeQueueCount
+            )
             try {
                 val selectedPages = job.selectedPagesCsv
                     .split(",")
@@ -285,7 +333,23 @@ class PrintQueueForegroundService : Service() {
                 ) { pct ->
                     serviceScope.launch {
                         app.repository.savePageCheckpoint(job.id, job.lastConfirmedPage, (pct * 0.25f).toInt(), 0)
-                        updateQueueNotification("Optimizing ${job.documentName}", "Smart PDF Optimizer $pct%", pct)
+                        updateQueueNotification(
+                            title = "Optimizing: ${job.documentName} ($pct%)",
+                            summary = "${printer.name} • ${options.compression.label} • ${options.colorMode.label}",
+                            details = buildDetailedProgressBody(
+                                job = job,
+                                printer = printer,
+                                stageText = "Compressing PDF ($pct%)",
+                                currentPage = 1,
+                                totalPages = job.totalPages,
+                                copyIndex = 1,
+                                speedKbps = 0,
+                                waitingOthers = waitingOthers
+                            ),
+                            progress = (pct * 0.25f).toInt(),
+                            activeJobId = job.id,
+                            queueCount = activeQueueCount
+                        )
                     }
                 }
                 app.repository.saveOptimizationResult(
@@ -421,10 +485,23 @@ class PrintQueueForegroundService : Service() {
                                 serviceScope.launch {
                                     val pct = computeProgressPercent(confirmedCount, totalOutputPages)
                                     app.repository.savePageCheckpoint(job.id, confirmedCount, pct, speedKbps)
+                                    val livePage = (confirmedCount + 1).coerceAtMost(totalOutputPages)
                                     updateQueueNotification(
-                                        "Printing ${job.documentName}",
-                                        "Page ${confirmedCount + 1}/$totalOutputPages • $speedKbps KB/s",
-                                        pct
+                                        title = "Printing P.$livePage/$totalOutputPages: ${job.documentName}",
+                                        summary = "${printer.name} • $pct% • ${speedKbps} KB/s • ${options.colorMode.label}",
+                                        details = buildDetailedProgressBody(
+                                            job = job,
+                                            printer = printer,
+                                            stageText = "Streaming ${if (usePclm) "PCLm" else "PWG-Raster"} ($rasterDpi DPI)",
+                                            currentPage = livePage,
+                                            totalPages = totalOutputPages,
+                                            copyIndex = copyIdx,
+                                            speedKbps = speedKbps,
+                                            waitingOthers = waitingOthers
+                                        ),
+                                        progress = pct,
+                                        activeJobId = job.id,
+                                        queueCount = activeQueueCount
                                     )
                                 }
                             }
@@ -487,10 +564,23 @@ class PrintQueueForegroundService : Service() {
                     )
                     try {
                         val pctBefore = computeProgressPercent(confirmedCount, totalOutputPages)
+                        val livePage = (confirmedCount + 1).coerceAtMost(totalOutputPages)
                         updateQueueNotification(
-                            "Printing ${job.documentName}",
-                            "Page ${confirmedCount + 1} of $totalOutputPages (Copy $copyIdx/$totalCopies)",
-                            pctBefore
+                            title = "Printing P.$livePage/$totalOutputPages: ${job.documentName}",
+                            summary = "${printer.name} • Copy $copyIdx/$totalCopies • ${options.colorMode.label} • ${options.paperSize.label}",
+                            details = buildDetailedProgressBody(
+                                job = job,
+                                printer = printer,
+                                stageText = if (protocol == PrintProtocol.RAW_9100) "RAW 9100 Direct Stream" else "IPP Native PDF",
+                                currentPage = livePage,
+                                totalPages = totalOutputPages,
+                                copyIndex = copyIdx,
+                                speedKbps = job.transferSpeedKbps,
+                                waitingOthers = waitingOthers
+                            ),
+                            progress = pctBefore,
+                            activeJobId = job.id,
+                            queueCount = activeQueueCount
                         )
                         if (protocol == PrintProtocol.RAW_9100) {
                             app.rawClient.streamFile(
@@ -561,13 +651,16 @@ class PrintQueueForegroundService : Service() {
             )
             fireAlertNotification(
                 jobId = job.id,
-                title = "Pass 1 Complete — Flip Paper Stack",
-                body = "$extraNote Tap Continue Even Pages in SwiftPrint Pro."
+                title = "Pass 1 Done — Flip Paper Stack (${job.documentName})",
+                body = "$extraNote\nPrinter: ${printer.name} (${printer.ipAddress})\nCompleted: Odd pages (${manualPlan.pass1OddZeroBased.size} sheets).",
+                isManualDuplex = true,
+                lastConfirmedPage = confirmedCount,
+                totalPages = totalOutputPages
             )
             return
         }
 
-        completeJobSuccess(job.copy(lastConfirmedPage = totalOutputPages))
+        completeJobSuccess(job.copy(lastConfirmedPage = totalOutputPages), printer)
     }
 
     private suspend fun connectWithReconnectBackoff(
@@ -576,7 +669,13 @@ class PrintQueueForegroundService : Service() {
         maxRetries: Int
     ): com.swiftprint.pro.engine.ipp.IppPrinterAttributesResult? {
         app.repository.updateJobStatus(job.id, JobStatus.CONNECTING)
-        updateQueueNotification("Connecting to ${printer.name}", "${printer.ipAddress}:${printer.port}", 20)
+        updateQueueNotification(
+            title = "Connecting: ${printer.name}",
+            summary = "${printer.ipAddress}:${printer.port} • ${job.documentName}",
+            details = "Document: ${job.documentName} (${job.totalPages} pg)\nPrinter: ${printer.name} (${printer.ipAddress}:${printer.port})\nProbing IPP capabilities & paper/ink health...",
+            progress = 20,
+            activeJobId = job.id
+        )
 
         for (attempt in 0..maxRetries) {
             if (isJobCancelledOrPaused(job.id)) return null
@@ -615,9 +714,11 @@ class PrintQueueForegroundService : Service() {
                     "Printer unreachable — retry ${attempt + 1}/$maxRetries in ${waitMs / 1000}s..."
                 )
                 updateQueueNotification(
-                    "Reconnecting to ${printer.name}",
-                    "Attempt ${attempt + 1}/$maxRetries — Zero pages lost",
-                    -1
+                    title = "Reconnecting: ${printer.name}",
+                    summary = "Attempt ${attempt + 1}/$maxRetries • Zero pages lost",
+                    details = "Document: ${job.documentName}\nSaved Checkpoint: Page ${job.lastConfirmedPage}/${job.totalPages}\nRetrying ${printer.ipAddress}:${printer.port} in ${waitMs / 1000}s...",
+                    progress = job.progressPercent,
+                    activeJobId = job.id
                 )
                 delay(waitMs)
             }
@@ -633,7 +734,9 @@ class PrintQueueForegroundService : Service() {
         fireAlertNotification(
             jobId = job.id,
             title = "Printer Offline — ${printer.name}",
-            body = "Paused safely at Page ${job.lastConfirmedPage}/${job.totalPages}. Tap to resume or failover."
+            body = "Document: ${job.documentName}\nPrinter: ${printer.name} (${printer.ipAddress}:${printer.port})\nSaved Checkpoint: Page ${job.lastConfirmedPage}/${job.totalPages} (already-printed pages will NOT reprint).\nCheck printer power/Wi-Fi, then tap Resume.",
+            lastConfirmedPage = job.lastConfirmedPage,
+            totalPages = job.totalPages
         )
         return null
     }
@@ -705,7 +808,9 @@ class PrintQueueForegroundService : Service() {
         fireAlertNotification(
             jobId = job.id,
             title = "${resolved.title} — ${job.documentName}",
-            body = "Paused at Page ${job.lastConfirmedPage + 1} of ${job.totalPages}. ${resolved.recoveryHint}"
+            body = "Printer: ${printer.name} (${printer.ipAddress})\nPaused at Page ${job.lastConfirmedPage + 1} of ${job.totalPages}.\nDetail: $detail\n${resolved.recoveryHint}",
+            lastConfirmedPage = job.lastConfirmedPage,
+            totalPages = job.totalPages
         )
     }
 
@@ -718,8 +823,10 @@ class PrintQueueForegroundService : Service() {
         app.repository.updateJobStatus(job.id, JobStatus.PAUSED_ERROR, fault, msg)
         fireAlertNotification(
             jobId = job.id,
-            title = "${fault.title} (Page ${job.lastConfirmedPage + 1}/${job.totalPages})",
-            body = fault.recoveryHint
+            title = "${fault.title} (P.${job.lastConfirmedPage + 1}/${job.totalPages})",
+            body = "Document: ${job.documentName}\nPrinter: ${printer.name} (${printer.ipAddress})\nCheckpoint Saved: ${job.lastConfirmedPage}/${job.totalPages} completed.\n${fault.recoveryHint}",
+            lastConfirmedPage = job.lastConfirmedPage,
+            totalPages = job.totalPages
         )
 
         if (fault == FaultType.PAPER_EMPTY) {
@@ -765,7 +872,9 @@ class PrintQueueForegroundService : Service() {
             fireAlertNotification(
                 jobId = job.id,
                 title = "Wi-Fi Interrupted — ${job.documentName}",
-                body = "Saved checkpoint at Page ${job.lastConfirmedPage}/${job.totalPages}. Tap to resume cleanly."
+                body = "Printer: ${printer.name} (${printer.ipAddress})\nSaved Checkpoint: Page ${job.lastConfirmedPage}/${job.totalPages}.\nTap Resume once Wi-Fi reconnects — completed pages will NOT be reprinted.",
+                lastConfirmedPage = job.lastConfirmedPage,
+                totalPages = job.totalPages
             )
         }
     }
@@ -802,7 +911,9 @@ class PrintQueueForegroundService : Service() {
                         fireAlertNotification(
                             jobId = jobId,
                             title = "Paper Loaded — Ready to Resume",
-                            body = "Tap to resume ${current.documentName} from Page ${current.lastConfirmedPage + 1}."
+                            body = "Printer: ${printer.name} is Ready!\nDocument: ${current.documentName}\nTap Resume P.${current.lastConfirmedPage + 1} to continue cleanly.",
+                            lastConfirmedPage = current.lastConfirmedPage,
+                            totalPages = current.totalPages
                         )
                     }
                     return@launch
@@ -811,7 +922,7 @@ class PrintQueueForegroundService : Service() {
         }
     }
 
-    private suspend fun completeJobSuccess(job: PrintJobEntity) {
+    private suspend fun completeJobSuccess(job: PrintJobEntity, printer: PrinterProfileEntity? = null) {
         val finished = job.copy(
             status = JobStatus.COMPLETED.name,
             faultType = FaultType.NONE.name,
@@ -825,7 +936,53 @@ class PrintQueueForegroundService : Service() {
             app.repository.markDraftPrinted(job.sourceContentHash)
         }
         app.repository.purgeExpiredDrafts()
-        updateQueueNotification("Completed: ${job.documentName}", "${job.totalPages} page(s) printed", 100)
+
+        val settings = app.repository.settingsFlow.first()
+        val opts = finished.toPrintOptions()
+        val isColor = opts.colorMode == ColorMode.COLOR
+        val totalSheets = finished.totalPages * finished.copies.coerceAtLeast(1)
+        val unitCost = if (isColor) settings.colorCostPerPage else settings.bwCostPerPage
+        val estCost = totalSheets * unitCost
+        val durationSec = if (finished.startedAt > 0L) {
+            ((System.currentTimeMillis() - finished.startedAt) / 1000L).coerceAtLeast(1L)
+        } else 1L
+        val printerLabel = printer?.name ?: finished.printerName
+
+        fireCompletionReceiptNotification(
+            job = finished,
+            printerLabel = printerLabel,
+            durationSec = durationSec,
+            costFormatted = "${settings.currencySymbol} ${String.format(java.util.Locale.US, "%,.0f", estCost)}"
+        )
+    }
+
+    private fun buildDetailedProgressBody(
+        job: PrintJobEntity,
+        printer: PrinterProfileEntity,
+        stageText: String,
+        currentPage: Int,
+        totalPages: Int,
+        copyIndex: Int,
+        speedKbps: Int,
+        waitingOthers: Int
+    ): String {
+        val opts = job.toPrintOptions()
+        val speedPart = if (speedKbps > 0) " • $speedKbps KB/s" else ""
+        val sizePart = if (job.optimizedSizeBytes > 0L && job.optimizedSizeBytes < job.originalSizeBytes) {
+            val savedPct = (((job.originalSizeBytes - job.optimizedSizeBytes).toDouble() / job.originalSizeBytes.coerceAtLeast(1L)) * 100.0).toInt()
+            "\nOptimizer: ${formatKbMb(job.originalSizeBytes)} → ${formatKbMb(job.optimizedSizeBytes)} (-$savedPct%)"
+        } else ""
+        val queuePart = if (waitingOthers > 0) "\nQueue: $waitingOthers more job(s) waiting" else ""
+        return "Printer: ${printer.name} (${printer.ipAddress})\n" +
+            "Progress: Page $currentPage of $totalPages • Copy $copyIndex/${job.copies}$speedPart\n" +
+            "Mode: ${opts.colorMode.label} • ${opts.paperSize.label} • ${opts.mediaType.label} • ${opts.duplexMode.shortLabel}\n" +
+            "Stage: $stageText$sizePart$queuePart"
+    }
+
+    private fun formatKbMb(bytes: Long): String {
+        val kb = bytes / 1024.0
+        return if (kb < 1024.0) "${kb.toInt()} KB"
+        else String.format(java.util.Locale.US, "%.2f MB", kb / 1024.0)
     }
 
     private fun buildOptimizationCacheKey(
@@ -929,12 +1086,53 @@ class PrintQueueForegroundService : Service() {
         }
     }
 
-    private fun updateQueueNotification(title: String, content: String, progress: Int) {
+    private fun updateQueueNotification(
+        title: String,
+        summary: String,
+        details: String = summary,
+        progress: Int = -1,
+        activeJobId: Long = -1L,
+        queueCount: Int = 0,
+        isPaused: Boolean = false
+    ) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.notify(NOTIF_ID_QUEUE, buildQueueNotification(title, content, progress))
+        nm.notify(
+            NOTIF_ID_QUEUE,
+            buildQueueNotification(title, summary, details, progress, activeJobId, queueCount, isPaused)
+        )
     }
 
-    private fun buildQueueNotification(title: String, content: String, progress: Int): Notification {
+    private fun buildServiceActionPendingIntent(action: String, jobId: Long, requestCode: Int): PendingIntent {
+        val intent = Intent(this, PrintQueueForegroundService::class.java).apply {
+            this.action = action
+            if (jobId > 0L) putExtra(EXTRA_JOB_ID, jobId)
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                this,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            PendingIntent.getService(
+                this,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+    }
+
+    private fun buildQueueNotification(
+        title: String,
+        summary: String,
+        details: String = summary,
+        progress: Int = -1,
+        activeJobId: Long = -1L,
+        queueCount: Int = 0,
+        isPaused: Boolean = false
+    ): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -946,17 +1144,53 @@ class PrintQueueForegroundService : Service() {
         val builder = NotificationCompat.Builder(this, SwiftPrintApp.CHANNEL_QUEUE)
             .setSmallIcon(R.drawable.ic_notification_print)
             .setContentTitle(title)
-            .setContentText(content)
+            .setContentText(summary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(details))
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+
+        if (queueCount > 0) {
+            builder.setSubText("Queue: $queueCount")
+        }
         if (progress in 0..100) {
             builder.setProgress(100, progress, false)
+        }
+
+        // Interactive Lock-Screen / Notification Shade Controls
+        if (isPaused) {
+            builder.addAction(
+                R.drawable.ic_notification_print,
+                "Resume Queue",
+                buildServiceActionPendingIntent(ACTION_RESUME_QUEUE, -1L, 9001)
+            )
+        } else {
+            builder.addAction(
+                R.drawable.ic_notification_print,
+                "Pause Queue",
+                buildServiceActionPendingIntent(ACTION_PAUSE_QUEUE, -1L, 9002)
+            )
+        }
+        if (activeJobId > 0L) {
+            builder.addAction(
+                R.drawable.ic_notification_print,
+                "Cancel Job",
+                buildServiceActionPendingIntent(ACTION_CANCEL_JOB, activeJobId, 9003 + (activeJobId.toInt() % 100))
+            )
         }
         return builder.build()
     }
 
-    private fun fireAlertNotification(jobId: Long, title: String, body: String) {
+    private fun fireAlertNotification(
+        jobId: Long,
+        title: String,
+        body: String,
+        isManualDuplex: Boolean = false,
+        lastConfirmedPage: Int = 0,
+        totalPages: Int = 1
+    ) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val openIntent = PendingIntent.getActivity(
             this,
@@ -966,16 +1200,82 @@ class PrintQueueForegroundService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notif = NotificationCompat.Builder(this, SwiftPrintApp.CHANNEL_ALERTS)
+        val builder = NotificationCompat.Builder(this, SwiftPrintApp.CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_notification_print)
             .setContentTitle(title)
-            .setContentText(body)
+            .setContentText(body.lineSequence().firstOrNull() ?: body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ERROR)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+
+        if (jobId > 0L) {
+            val baseReq = 10000 + (jobId.toInt() % 500) * 4
+            if (isManualDuplex) {
+                builder.addAction(
+                    R.drawable.ic_notification_print,
+                    "Continue Even Pages",
+                    buildServiceActionPendingIntent(ACTION_CONTINUE_MANUAL_DUPLEX, jobId, baseReq)
+                )
+            } else {
+                val nextP = (lastConfirmedPage + 1).coerceAtMost(totalPages.coerceAtLeast(1))
+                builder.addAction(
+                    R.drawable.ic_notification_print,
+                    "Resume P.$nextP",
+                    buildServiceActionPendingIntent(ACTION_RESUME_JOB, jobId, baseReq + 1)
+                )
+                if (lastConfirmedPage > 0) {
+                    builder.addAction(
+                        R.drawable.ic_notification_print,
+                        "Reprint P.$lastConfirmedPage",
+                        buildServiceActionPendingIntent(ACTION_REPRINT_LAST_AND_RESUME, jobId, baseReq + 2)
+                    )
+                }
+            }
+            builder.addAction(
+                R.drawable.ic_notification_print,
+                "Cancel",
+                buildServiceActionPendingIntent(ACTION_CANCEL_JOB, jobId, baseReq + 3)
+            )
+        }
+        nm.notify(NOTIF_ID_ALERT_BASE + (jobId.toInt() % 500), builder.build())
+    }
+
+    private fun fireCompletionReceiptNotification(
+        job: PrintJobEntity,
+        printerLabel: String,
+        durationSec: Long,
+        costFormatted: String
+    ) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val openIntent = PendingIntent.getActivity(
+            this,
+            (job.id + 5000).toInt(),
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val opts = job.toPrintOptions()
+        val summaryLine = "${job.totalPages} pg × ${job.copies} • ${opts.colorMode.label} • $costFormatted • ${durationSec}s"
+        val receiptBody = "Printer: $printerLabel\n" +
+            "Printed: ${job.totalPages} page(s) × ${job.copies} copy (${opts.colorMode.label}, ${opts.paperSize.label}, ${opts.mediaType.label})\n" +
+            "Preset: ${job.presetName} • Finished in ${durationSec}s\n" +
+            "Est. Cost: $costFormatted • Cached in 5-Day Draft Vault"
+
+        val notif = NotificationCompat.Builder(this, SwiftPrintApp.CHANNEL_COMPLETED)
+            .setSmallIcon(R.drawable.ic_notification_print)
+            .setContentTitle("Print Complete: ${job.documentName}")
+            .setContentText(summaryLine)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(receiptBody))
+            .setSubText("SwiftPrint Pro")
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .build()
-        nm.notify(NOTIF_ID_ALERT_BASE + (jobId.toInt() % 500), notif)
+        nm.notify(NOTIF_ID_COMPLETED_BASE + (job.id.toInt() % 500), notif)
     }
 
     override fun onDestroy() {
@@ -994,6 +1294,7 @@ class PrintQueueForegroundService : Service() {
     companion object {
         private const val NOTIF_ID_QUEUE = 1001
         private const val NOTIF_ID_ALERT_BASE = 2000
+        private const val NOTIF_ID_COMPLETED_BASE = 3000
 
         const val ACTION_START_QUEUE = "com.swiftprint.pro.action.START_QUEUE"
         const val ACTION_PAUSE_QUEUE = "com.swiftprint.pro.action.PAUSE_QUEUE"

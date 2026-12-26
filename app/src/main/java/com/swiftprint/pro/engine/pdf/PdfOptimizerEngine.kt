@@ -168,6 +168,41 @@ class PdfOptimizerEngine(private val cache: PdfDocumentCache) {
     }
 
     /**
+     * Renders a single page safely for live active-job printing preview in Queue / Dashboard.
+     */
+    suspend fun renderSinglePagePreview(
+        pdfFile: File,
+        pageIndexZeroBased: Int,
+        maxWidth: Int = 320
+    ): Bitmap? = withContext(Dispatchers.Default) {
+        if (!pdfFile.exists() || pdfFile.length() == 0L) return@withContext null
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        var page: PdfRenderer.Page? = null
+        try {
+            pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(pfd)
+            val total = renderer.pageCount
+            if (total <= 0) return@withContext null
+            val safeIdx = pageIndexZeroBased.coerceIn(0, total - 1)
+            page = renderer.openPage(safeIdx)
+            val ratio = if (page.width > 0) page.height.toFloat() / page.width.toFloat() else 1.414f
+            val w = maxWidth.coerceIn(100, 520)
+            val h = (w * ratio).roundToInt().coerceIn(100, 740)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bmp
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { page?.close() } catch (_: Exception) {}
+            try { renderer?.close() } catch (_: Exception) {}
+            try { pfd?.close() } catch (_: Exception) {}
+        }
+    }
+
+    /**
      * Optimizes, downsamples, strips color (for B&W), applies N-up layout, rotation,
      * page selection, and watermarks into a compact output PDF.
      */

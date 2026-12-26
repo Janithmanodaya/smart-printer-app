@@ -53,6 +53,7 @@ import com.swiftprint.pro.domain.PrintOptions
 import com.swiftprint.pro.domain.PrintQualityMode
 import com.swiftprint.pro.domain.WatermarkType
 import com.swiftprint.pro.ui.components.FormatUtils
+import com.swiftprint.pro.ui.components.PresetMiniPreviewCard
 import com.swiftprint.pro.ui.theme.CoralError
 
 /**
@@ -115,6 +116,9 @@ fun PresetEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Live Mini Preview showing exactly how this preset's final print will look!
+                PresetMiniPreviewCard(options = options)
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },

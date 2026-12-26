@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -126,16 +127,25 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
     init {
         viewModelScope.launch {
             repo.ensureDefaultsSeeded()
+            // Restore the user's exact last-used print settings & preset automatically on startup!
+            val lastState = app.preferences.lastUsedPrintStateFlow.first()
+            _draft.update {
+                it.copy(
+                    options = lastState.options,
+                    selectedPresetId = lastState.presetId,
+                    selectedPresetName = lastState.presetName
+                )
+            }
             checkInterruptedJobsOnLaunch()
-            refreshDefaultPrinterStatus()
+            refreshAllPrintersStatus()
         }
-        // Gentle 60s background telemetry refresh (SNMP + safe IPP port 631/443 only — never touches Port 9100!)
+        // Gentle 60s background telemetry refresh for ALL saved printers (safe IPP 631/443 + SNMP only)
         viewModelScope.launch {
             while (true) {
                 delay(60_000L)
-                val defaultPrinter = repo.getDefaultPrinter()
-                if (defaultPrinter != null && defaultPrinter.protocolEnum() != PrintProtocol.RAW_9100) {
-                    app.healthMonitor.pollPrinter(defaultPrinter)
+                val all = repo.getAllPrinters().filter { it.protocolEnum() != PrintProtocol.RAW_9100 }
+                if (all.isNotEmpty()) {
+                    app.healthMonitor.pollAllPrinters(all)
                 }
             }
         }
@@ -173,16 +183,21 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
 
     // ---- Printer Discovery & Management ----
 
-    fun refreshDefaultPrinterStatus() {
+    fun refreshAllPrintersStatus() {
         viewModelScope.launch {
-            val printer = repo.getDefaultPrinter() ?: return@launch
+            val all = repo.getAllPrinters()
+            if (all.isEmpty()) return@launch
             _isPollingPrinter.value = true
             try {
-                app.healthMonitor.pollPrinter(printer)
+                app.healthMonitor.pollAllPrinters(all)
             } finally {
                 _isPollingPrinter.value = false
             }
         }
+    }
+
+    fun refreshDefaultPrinterStatus() {
+        refreshAllPrintersStatus()
     }
 
     fun testPrinterConnection(printer: PrinterProfileEntity) {
@@ -306,7 +321,11 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
     fun setDefaultPrinter(id: Long) {
         viewModelScope.launch {
             repo.setDefaultPrinter(id)
-            refreshDefaultPrinterStatus()
+            val chosen = repo.getPrinterById(id)
+            if (chosen != null) {
+                postToast("Switched active printer to ${chosen.name}")
+                app.healthMonitor.pollPrinter(chosen)
+            }
         }
     }
 
@@ -477,14 +496,26 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun persistLastUsedDraftState() {
+        val current = _draft.value
+        viewModelScope.launch {
+            app.preferences.saveLastUsedPrintState(
+                options = current.options,
+                presetId = current.selectedPresetId,
+                presetName = current.selectedPresetName
+            )
+        }
+    }
+
     fun updateOptions(transform: (PrintOptions) -> PrintOptions) {
         _draft.update {
             it.copy(
                 options = transform(it.options),
                 selectedPresetId = null,
-                selectedPresetName = "Custom"
+                selectedPresetName = "Last Used"
             )
         }
+        persistLastUsedDraftState()
     }
 
     fun applyPreset(preset: PresetEntity, allowInstantQueue: Boolean = true) {
@@ -495,6 +526,7 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
                 selectedPresetName = preset.name
             )
         }
+        persistLastUsedDraftState()
         if (allowInstantQueue && settings.value.instantQueueOnPresetTap && _draft.value.documents.isNotEmpty()) {
             enqueueCurrentDraft()
         }
@@ -530,6 +562,7 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
                     selectedPresetName = name.trim()
                 )
             }
+            persistLastUsedDraftState()
             postToast("Saved new preset: ${name.trim()}")
         }
     }
@@ -544,6 +577,7 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
                     selectedPresetName = updated.name
                 )
             }
+            persistLastUsedDraftState()
             postToast("Updated preset: ${updated.name}")
         }
     }
@@ -598,6 +632,11 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
                     rotatedPagesCsv = rotatedCsv
                 )
             }
+            app.preferences.saveLastUsedPrintState(
+                options = current.options,
+                presetId = current.selectedPresetId,
+                presetName = current.selectedPresetName
+            )
             app.preferences.setQueueGloballyPaused(false)
             PrintQueueForegroundService.sendCommand(app, PrintQueueForegroundService.ACTION_START_QUEUE)
             postToast("Added ${current.documents.size} job(s) to background queue")
@@ -607,12 +646,36 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun launchSystemPrintForDraft(context: android.content.Context) {
-        val doc = _draft.value.primaryDocument
+        val current = _draft.value
+        val doc = current.primaryDocument
         if (doc == null) {
             postToast("Select a PDF first")
             return
         }
-        SystemPrintFallbackHelper.launchSystemPrint(context, doc.cachedFile, doc.displayName)
+        val activePages = (doc.pageCount - current.excludedPagesZeroBased.size).coerceAtLeast(1)
+        val isColor = current.options.colorMode == ColorMode.COLOR
+        val copies = current.options.copies.coerceIn(1, 99)
+        val presetName = current.selectedPresetName
+        SystemPrintFallbackHelper.launchSystemPrint(context, doc.cachedFile, doc.displayName) {
+            viewModelScope.launch {
+                val printerName = repo.getDefaultPrinter()?.name ?: "Android System Print"
+                repo.recordSystemPrintHistory(
+                    documentName = doc.displayName,
+                    sourceUri = doc.sourceUri,
+                    cachedFilePath = doc.cachedFile.absolutePath,
+                    printerName = printerName,
+                    presetName = presetName,
+                    pagesPrinted = activePages,
+                    copies = copies,
+                    isColor = isColor,
+                    fileSizeBytes = doc.fileSizeBytes
+                )
+                if (doc.contentHash.isNotBlank()) {
+                    repo.markDraftPrinted(doc.contentHash)
+                }
+                postToast("Recorded $activePages pg × $copies to Business Analytics")
+            }
+        }
     }
 
     fun launchSystemPrintForJob(context: android.content.Context, job: PrintJobEntity) {
@@ -622,7 +685,22 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
             postToast("Cached file not found for system print")
             return
         }
-        SystemPrintFallbackHelper.launchSystemPrint(context, file, job.documentName)
+        SystemPrintFallbackHelper.launchSystemPrint(context, file, job.documentName) {
+            viewModelScope.launch {
+                val completedJob = job.copy(
+                    status = com.swiftprint.pro.domain.JobStatus.COMPLETED.name,
+                    lastConfirmedPage = job.totalPages,
+                    progressPercent = 100,
+                    completedAt = System.currentTimeMillis()
+                )
+                repo.updateJob(completedJob)
+                repo.recordJobHistory(completedJob, com.swiftprint.pro.domain.JobStatus.COMPLETED)
+                if (job.sourceContentHash.isNotBlank()) {
+                    repo.markDraftPrinted(job.sourceContentHash)
+                }
+                postToast("Printed via System Print & tracked ${job.totalPages} pg")
+            }
+        }
     }
 
     // ---- ID Card 2-in-1 Tool ----
@@ -679,7 +757,7 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
         _sharedUrisPending.value = emptyList()
     }
 
-    fun enqueueSharedWithPreset(preset: PresetEntity) {
+    fun enqueueSharedWithOptions(presetId: Long?, presetName: String, options: PrintOptions) {
         val uris = _sharedUrisPending.value
         if (uris.isEmpty()) return
         viewModelScope.launch {
@@ -688,15 +766,22 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
                 postToast("Add a printer first before queuing shared files")
                 return@launch
             }
+            app.preferences.saveLastUsedPrintState(options, presetId, presetName)
+            _draft.update {
+                it.copy(
+                    options = options,
+                    selectedPresetId = presetId,
+                    selectedPresetName = presetName
+                )
+            }
             var added = 0
-            val opts = preset.toPrintOptions()
             uris.forEach { uri ->
                 runCatching {
                     val doc = app.documentCache.ingestUri(
                         uri = uri,
-                        targetPaper = opts.paperSize,
-                        imageFitMode = opts.imageFitMode,
-                        vividBoost = opts.photoVividBoost
+                        targetPaper = options.paperSize,
+                        imageFitMode = options.imageFitMode,
+                        vividBoost = options.photoVividBoost
                     )
                     repo.saveOrRefreshDraft(
                         documentName = doc.displayName,
@@ -715,8 +800,8 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
                         sourceContentHash = doc.contentHash,
                         mimeType = doc.mimeType,
                         printer = printer,
-                        presetName = preset.name,
-                        options = opts,
+                        presetName = presetName,
+                        options = options,
                         totalPages = doc.pageCount,
                         originalSizeBytes = doc.fileSizeBytes
                     )
@@ -727,9 +812,13 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
             if (added > 0) {
                 app.preferences.setQueueGloballyPaused(false)
                 PrintQueueForegroundService.sendCommand(app, PrintQueueForegroundService.ACTION_START_QUEUE)
-                postToast("Queued $added shared file(s) with '${preset.name}'")
+                postToast("Queued $added shared file(s) with '$presetName'")
             }
         }
+    }
+
+    fun enqueueSharedWithPreset(preset: PresetEntity) {
+        enqueueSharedWithOptions(preset.id, preset.name, preset.toPrintOptions())
     }
 
     // ---- Queue Controls ----
