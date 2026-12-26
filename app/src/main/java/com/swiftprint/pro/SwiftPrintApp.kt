@@ -66,6 +66,12 @@ class SwiftPrintApp : Application() {
         applicationScope.launch {
             repository.ensureDefaultsSeeded()
             repository.purgeExpiredDrafts()
+            // Auto-migrate any printer saved on Port 9100 with AUTO_NEGOTIATE back to safe IPP Port 631
+            repository.getAllPrinters().forEach { printer ->
+                if (printer.port in 9100..9109 && printer.protocolEnum() != com.swiftprint.pro.domain.PrintProtocol.RAW_9100) {
+                    repository.savePrinter(printer.copy(port = 631, ippPath = "/ipp/print"))
+                }
+            }
         }
     }
 

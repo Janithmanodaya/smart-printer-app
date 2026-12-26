@@ -3,7 +3,7 @@ package com.swiftprint.pro.ui.theme
 import androidx.compose.ui.graphics.Color
 
 val IndigoPrimary = Color(0xFF4F46E5)
-val IndigoLight = Color(0xFF6366F1)
+val IndigoLight = Color(0xFF818CF8)
 val IndigoContainerLight = Color(0xFFE0E7FF)
 val IndigoContainerDark = Color(0xFF312E81)
 

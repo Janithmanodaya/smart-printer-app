@@ -69,7 +69,8 @@ fun QueueScreen(
     onBumpToNext: (Long) -> Unit,
     onSwapJobs: (PrintJobEntity, PrintJobEntity) -> Unit,
     onFailoverToBackup: () -> Unit,
-    onClearFinished: () -> Unit
+    onClearFinished: () -> Unit,
+    onSystemPrintJob: (PrintJobEntity) -> Unit
 ) {
     val activeJobs = queue.filter { it.statusEnum().isActive }
     val attentionJobs = queue.filter {
@@ -174,7 +175,9 @@ fun QueueScreen(
                 onResumeFromCheckpoint = onResumeJob,
                 onReprintPageAndContinue = onReprintLastPageAndResume,
                 onContinueManualDuplex = onContinueManualDuplex,
-                onFailoverToBackup = onFailoverToBackup
+                onFailoverToBackup = onFailoverToBackup,
+                onCancelJob = onCancelJob,
+                onSystemPrintFallback = onSystemPrintJob
             )
         }
 

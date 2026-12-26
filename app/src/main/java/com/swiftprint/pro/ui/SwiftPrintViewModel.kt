@@ -129,12 +129,12 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
             checkInterruptedJobsOnLaunch()
             refreshDefaultPrinterStatus()
         }
-        // Periodic background health check while UI is open
+        // Gentle 60s background telemetry refresh (SNMP + safe IPP port 631/443 only — never touches Port 9100!)
         viewModelScope.launch {
             while (true) {
-                delay(20_000L)
+                delay(60_000L)
                 val defaultPrinter = repo.getDefaultPrinter()
-                if (defaultPrinter != null) {
+                if (defaultPrinter != null && defaultPrinter.protocolEnum() != PrintProtocol.RAW_9100) {
                     app.healthMonitor.pollPrinter(defaultPrinter)
                 }
             }
@@ -254,8 +254,18 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         viewModelScope.launch {
-            val probe = StaticIpValidator.probeBestPrinterPort(ipAddress.trim(), port)
-            val effectivePort = if (probe.reachable) probe.openPort else port
+            val probe = if (protocol == PrintProtocol.RAW_9100) {
+                StaticIpValidator.probeTcp(ipAddress.trim(), if (port > 0) port else 9100)
+            } else {
+                StaticIpValidator.probeSafeIppPort(ipAddress.trim(), port)
+            }
+            val effectivePort = when {
+                protocol == PrintProtocol.RAW_9100 -> if (port > 0) port else 9100
+                probe.reachable -> probe.openPort
+                port in 9100..9109 -> 631
+                port > 0 -> port
+                else -> 631
+            }
             val profile = PrinterProfileEntity(
                 name = name.trim().ifBlank { "Printer ($ipAddress)" },
                 model = "Static IP Printer",
@@ -268,7 +278,11 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
                 app.ippClient.getPrinterAttributes(profile)
             } else null
 
+            val resolvedPort = attrs?.resolvedEndpoint?.port ?: effectivePort
+            val resolvedPath = attrs?.resolvedEndpoint?.path ?: profile.ippPath
             val finalProfile = profile.copy(
+                port = resolvedPort,
+                ippPath = resolvedPath,
                 model = attrs?.makeAndModel ?: profile.model,
                 supportsColor = attrs?.supportsColor ?: true,
                 supportsDuplex = attrs?.supportsDuplex ?: false,
@@ -277,8 +291,10 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
             )
             val savedId = repo.savePrinter(finalProfile)
             repo.getPrinterById(savedId)?.let { app.healthMonitor.pollPrinter(it) }
-            val msg = if (probe.reachable || attrs?.reachable == true) {
-                "Saved & verified (${probe.pingMs.coerceAtLeast(1)} ms)"
+            val msg = if (attrs?.reachable == true) {
+                "Connected via IPP (${attrs.pingMs} ms) — ${attrs.makeAndModel ?: finalProfile.name}"
+            } else if (probe.reachable) {
+                "Printer reachable (${probe.pingMs} ms) — saved"
             } else {
                 "Saved printer (currently offline — will auto-connect when powered on)"
             }
@@ -575,6 +591,16 @@ class SwiftPrintViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         SystemPrintFallbackHelper.launchSystemPrint(context, doc.cachedFile, doc.displayName)
+    }
+
+    fun launchSystemPrintForJob(context: android.content.Context, job: PrintJobEntity) {
+        val file = job.optimizedFilePath?.let { File(it) }?.takeIf { it.exists() }
+            ?: File(job.cachedFilePath)
+        if (!file.exists()) {
+            postToast("Cached file not found for system print")
+            return
+        }
+        SystemPrintFallbackHelper.launchSystemPrint(context, file, job.documentName)
     }
 
     // ---- ID Card 2-in-1 Tool ----

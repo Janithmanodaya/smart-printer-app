@@ -368,21 +368,28 @@ class PrintQueueForegroundService : Service() {
         // ---- STEP 4: PAGE-BY-PAGE STREAMING WITH CHECKPOINT PERSISTENCE ----
         app.repository.updateJobStatus(job.id, JobStatus.PRINTING)
         val protocol = printer.protocolEnum()
+        // For Epson EcoTank & inkjets: only use native PDF if printer EXPLICITLY advertises application/pdf!
+        // Otherwise use PWG-Raster (preferred on Epson L6460) -> PCLm -> JPEG automatic fallback!
         val useNativePdf = when (protocol) {
-            PrintProtocol.IPP_NATIVE -> true
+            PrintProtocol.IPP_NATIVE -> negotiatedIpp.supportsPdf || negotiatedIpp.supportedFormats.isEmpty()
             PrintProtocol.AUTO_NEGOTIATE -> negotiatedIpp.supportsPdf
             else -> false
         }
-        val usePclm = negotiatedIpp.supportsPclm || !negotiatedIpp.supportsPwgRaster
+        val preferPwgRaster = negotiatedIpp.supportsPwgRaster || !negotiatedIpp.supportsPclm
+        val usePclm = !preferPwgRaster
         val isGrayscale = options.colorMode == ColorMode.BLACK_AND_WHITE
         val paperSize = PaperSize.fromName(job.paperSize)
-        val rasterDpi = options.compression.dpi.coerceIn(150, 300)
+        val rasterDpi = when (options.quality) {
+            com.swiftprint.pro.domain.PrintQualityMode.DRAFT -> 150
+            com.swiftprint.pro.domain.PrintQualityMode.NORMAL -> 200
+            com.swiftprint.pro.domain.PrintQualityMode.HIGH -> 300
+        }
 
         val totalCopies = options.copies.coerceIn(1, 99)
         var confirmedCount = job.lastConfirmedPage
 
         for (copyIdx in 1..totalCopies) {
-            // If using pipelined raster over IPP, spin up bounded Channel(capacity = 2)
+            // If using pipelined raster over IPP (PWG-Raster / PCLm / JPEG fallback)
             if (protocol != PrintProtocol.RAW_9100 && !useNativePdf) {
                 val rasterChannel = app.pdfOptimizer.streamRasterPagesPipelined(
                     scope = serviceScope,
@@ -400,15 +407,16 @@ class PrintQueueForegroundService : Service() {
                             return
                         }
                         try {
-                            val pageLabel = "${job.documentName} (P${rasterPage.pageIndex + 1})"
-                            val submit = app.ippClient.printRasterBitmaps(
+                            val pageLabel = "${job.documentName}_P${rasterPage.pageIndex + 1}"
+                            var submit = app.ippClient.printRasterBitmaps(
                                 printer = printer,
                                 bitmaps = listOf(rasterPage.bitmap),
                                 dpi = rasterDpi,
                                 usePclm = usePclm,
                                 stripHeight = negotiatedIpp.pclmStripHeight,
                                 jobName = pageLabel,
-                                options = options
+                                options = options,
+                                tempDir = cacheDir
                             ) { speedKbps ->
                                 serviceScope.launch {
                                     val pct = computeProgressPercent(confirmedCount, totalOutputPages)
@@ -420,8 +428,25 @@ class PrintQueueForegroundService : Service() {
                                     )
                                 }
                             }
+                            // Automatic fallback to direct image/jpeg if printer rejects PWG-Raster/PCLm format!
+                            if (!submit.success && (submit.statusCode == 0x040A || submit.statusCode == 0x0400)) {
+                                val jpegTmp = File(cacheDir, "page_${System.currentTimeMillis()}.jpg")
+                                try {
+                                    java.io.FileOutputStream(jpegTmp).use { out ->
+                                        rasterPage.bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                                    }
+                                    submit = app.ippClient.printJpegFile(
+                                        printer = printer,
+                                        jpegFile = jpegTmp,
+                                        jobName = pageLabel,
+                                        options = options
+                                    )
+                                } finally {
+                                    jpegTmp.delete()
+                                }
+                            }
                             if (!submit.success) {
-                                handleSubmitOrFaultError(job, printer, submit.faultType, submit.statusMessage)
+                                handleSubmitOrFaultError(job, printer, submit.faultType, "${submit.statusMessage} (0x${submit.statusCode.toString(16)})")
                                 rasterChannel.cancel()
                                 return
                             }
@@ -598,11 +623,12 @@ class PrintQueueForegroundService : Service() {
             }
         }
 
+        val detailMsg = "Could not reach ${printer.name} (${printer.ipAddress}:${printer.port}). Check printer IPP/Wi-Fi, retry, or use System Print."
         app.repository.updateJobStatus(
             job.id,
             JobStatus.PAUSED_ERROR,
             FaultType.PRINTER_OFFLINE,
-            "Could not reach ${printer.name} (${printer.ipAddress}). Resume or failover to backup printer."
+            detailMsg
         )
         fireAlertNotification(
             jobId = job.id,

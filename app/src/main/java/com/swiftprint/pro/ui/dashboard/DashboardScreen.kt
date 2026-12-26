@@ -295,7 +295,7 @@ fun DashboardScreen(
                     title = "Today's Pages",
                     value = "${metrics.todayPages}",
                     caption = "Month: ${metrics.monthPages}",
-                    accent = IndigoPrimary,
+                    accent = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f)
                 )
                 KpiMetricCard(

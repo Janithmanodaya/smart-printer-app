@@ -217,10 +217,14 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
 
             composable(BottomTab.QUICK_PRINT.route) {
                 QuickPrintScreen(
+                    printers = printers,
+                    liveStatuses = liveStatuses,
                     draft = draft,
                     presets = presets,
                     savedDrafts = savedDrafts,
                     instantQueueEnabled = settings.instantQueueOnPresetTap,
+                    onSelectDefaultPrinter = viewModel::setDefaultPrinter,
+                    onOpenPrinterManager = { showPrinterDialog = true },
                     onPickUris = { uris, glossy -> viewModel.ingestDocuments(uris, glossy) },
                     onLoadSavedDraft = viewModel::loadSavedDraft,
                     onDeleteSavedDraft = viewModel::deleteSavedDraft,
@@ -254,7 +258,8 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
                     onBumpToNext = viewModel::bumpJobToNext,
                     onSwapJobs = viewModel::swapJobOrder,
                     onFailoverToBackup = viewModel::failoverQueuedToBackup,
-                    onClearFinished = viewModel::clearFinishedJobs
+                    onClearFinished = viewModel::clearFinishedJobs,
+                    onSystemPrintJob = { job -> viewModel.launchSystemPrintForJob(context, job) }
                 )
             }
 

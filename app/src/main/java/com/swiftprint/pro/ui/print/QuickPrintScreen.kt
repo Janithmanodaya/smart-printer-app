@@ -25,14 +25,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compress
-import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material3.AlertDialog
@@ -41,6 +42,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,13 +65,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.swiftprint.pro.data.db.PresetEntity
+import com.swiftprint.pro.data.db.PrinterProfileEntity
 import com.swiftprint.pro.data.db.SavedDraftEntity
 import com.swiftprint.pro.domain.PrintOptions
+import com.swiftprint.pro.domain.PrinterLiveStatus
 import com.swiftprint.pro.ui.QuickPrintDraftState
 import com.swiftprint.pro.ui.components.FormatUtils
 import com.swiftprint.pro.ui.components.PresetChipRow
@@ -80,10 +87,14 @@ import java.io.File
 
 @Composable
 fun QuickPrintScreen(
+    printers: List<PrinterProfileEntity>,
+    liveStatuses: Map<Long, PrinterLiveStatus>,
     draft: QuickPrintDraftState,
     presets: List<PresetEntity>,
     savedDrafts: List<SavedDraftEntity>,
     instantQueueEnabled: Boolean,
+    onSelectDefaultPrinter: (Long) -> Unit,
+    onOpenPrinterManager: () -> Unit,
     onPickUris: (List<Uri>, Boolean) -> Unit,
     onLoadSavedDraft: (SavedDraftEntity) -> Unit,
     onDeleteSavedDraft: (SavedDraftEntity) -> Unit,
@@ -99,6 +110,10 @@ fun QuickPrintScreen(
 ) {
     var showSavePresetDialog by remember { mutableStateOf(false) }
     var newPresetName by remember { mutableStateOf("") }
+    var printerDropdownExpanded by remember { mutableStateOf(false) }
+
+    val activePrinter = printers.firstOrNull { it.isDefault } ?: printers.firstOrNull()
+    val liveStatus = activePrinter?.let { liveStatuses[it.id] }
 
     val docPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -112,149 +127,415 @@ fun QuickPrintScreen(
         if (uris.isNotEmpty()) onPickUris(uris, true)
     }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        // Header
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text("Quick Print", style = MaterialTheme.typography.headlineMedium)
-                    Text(
-                        if (instantQueueEnabled) "1-Tap Instant Queue Mode Active" else "Select PDF/Images → Tap Preset → Print",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (instantQueueEnabled) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = { glossyPhotoPicker.launch(arrayOf("image/*")) },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Glossy")
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. Clean Header + Active Printer Selector Pill
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Quick Print", style = MaterialTheme.typography.headlineMedium)
+                        Text(
+                            if (instantQueueEnabled) "1-Tap Instant Queue Active"
+                            else "Pick file → Choose preset → Print",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (instantQueueEnabled) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    OutlinedButton(
-                        onClick = onOpenIdCardTool,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("ID 2-in-1")
+                    Box {
+                        val isOnline = liveStatus?.isOnline == true
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 2.dp,
+                            modifier = Modifier.clickable {
+                                if (printers.size > 1) printerDropdownExpanded = true else onOpenPrinterManager()
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isOnline) EmeraldSuccess else AmberWarning)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = activePrinter?.name?.take(14) ?: "Add Printer",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (printers.size > 1) {
+                                    Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = printerDropdownExpanded,
+                            onDismissRequest = { printerDropdownExpanded = false }
+                        ) {
+                            printers.forEach { p ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(p.name, fontWeight = if (p.isDefault) FontWeight.Bold else FontWeight.Normal)
+                                            Text("${p.ipAddress}:${p.port}", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    },
+                                    onClick = {
+                                        printerDropdownExpanded = false
+                                        onSelectDefaultPrinter(p.id)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        // 5-Day Temporary Draft & Pre-Compressed Cache Vault
-        if (savedDrafts.isNotEmpty()) {
+            // 2. Ergonomic 3-Tile Source Picker (PDF | Glossy Photo | ID 2-in-1)
             item {
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SourceActionCard(
+                        icon = Icons.Default.PictureAsPdf,
+                        title = if (draft.documents.isEmpty()) "Pick PDF" else "Change PDF",
+                        subtitle = "Batch OK",
+                        accent = IndigoPrimary,
+                        onClick = { docPicker.launch(arrayOf("application/pdf", "image/*")) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SourceActionCard(
+                        icon = Icons.Default.PhotoCamera,
+                        title = "Glossy Photo",
+                        subtitle = "Borderless HQ",
+                        accent = EmeraldSuccess,
+                        onClick = { glossyPhotoPicker.launch(arrayOf("image/*")) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SourceActionCard(
+                        icon = Icons.Default.Badge,
+                        title = "ID 2-in-1",
+                        subtitle = "Front + Back",
+                        accent = AmberWarning,
+                        onClick = onOpenIdCardTool,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 3. Selected Document Studio Card (shown cleanly when loading or file loaded)
+            if (draft.isIngesting || draft.documents.isNotEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.FolderSpecial,
-                                contentDescription = null,
-                                tint = IndigoPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("5-Day Saved Drafts (No Re-Compress)", style = MaterialTheme.typography.titleSmall)
-                        }
-                        Text(
-                            "${savedDrafts.size} saved",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(savedDrafts, key = { it.id }) { itemDraft ->
-                            val hasPreCompressed = !itemDraft.optimizedFilePath.isNullOrBlank() &&
-                                File(itemDraft.optimizedFilePath).exists()
-                            Card(
+                        if (draft.isIngesting) {
+                            Row(
                                 modifier = Modifier
-                                    .width(210.dp)
-                                    .clickable { onLoadSavedDraft(itemDraft) },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
                             ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Text("Preparing document & saving 5-day draft...", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        } else {
+                            val primary = draft.primaryDocument!!
+                            val totalSize = draft.documents.sumOf { it.fileSizeBytes }
+                            val activePages = (primary.pageCount - draft.excludedPagesZeroBased.size).coerceAtLeast(1)
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = itemDraft.documentName,
-                                            style = MaterialTheme.typography.labelLarge,
+                                            text = if (draft.documents.size == 1) primary.displayName
+                                            else "${draft.documents.size} Files (${primary.displayName} +${draft.documents.size - 1})",
+                                            style = MaterialTheme.typography.titleSmall,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        IconButton(
-                                            onClick = { onDeleteSavedDraft(itemDraft) },
-                                            modifier = Modifier.size(22.dp)
+                                        Text(
+                                            text = "$activePages of ${primary.pageCount} page(s) selected • ${FormatUtils.formatBytes(totalSize)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = onClearDraft, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = "Remove file", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+
+                                val savings = draft.estimatedSavingsPercent()
+                                if (savings > 0) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = EmeraldSuccess.copy(alpha = 0.14f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
-                                                Icons.Default.Close,
-                                                contentDescription = "Delete draft",
-                                                modifier = Modifier.size(14.dp)
+                                                Icons.Default.Compress,
+                                                contentDescription = null,
+                                                tint = EmeraldSuccess,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "Smart Optimizer: ${FormatUtils.formatBytes(totalSize)} → ~${FormatUtils.formatBytes(draft.estimatedOptimizedBytes())} (-$savings% faster)",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = EmeraldSuccess,
+                                                fontWeight = FontWeight.SemiBold
                                             )
                                         }
                                     }
-                                    Text(
-                                        text = "${itemDraft.pageCount} pg • ${FormatUtils.formatBytes(itemDraft.originalSizeBytes)} • ${itemDraft.remainingDays()}d left",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = (if (itemDraft.wasPrinted) EmeraldSuccess else AmberWarning).copy(alpha = 0.14f)
-                                        ) {
-                                            Text(
-                                                text = if (itemDraft.wasPrinted) "Printed" else "Draft",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (itemDraft.wasPrinted) EmeraldSuccess else AmberWarning,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                }
+
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = "Tap any page to skip blank pages • Rotate icon turns 90°",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(8.dp))
+
+                                if (draft.isLoadingThumbnails) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        repeat(4) {
+                                            ShimmerThumbnailPlaceholder(
+                                                modifier = Modifier
+                                                    .width(82.dp)
+                                                    .height(112.dp)
                                             )
                                         }
-                                        if (hasPreCompressed) {
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = IndigoPrimary.copy(alpha = 0.14f)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
+                                    }
+                                } else {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(draft.thumbnails, key = { it.pageIndex }) { thumb ->
+                                            val isExcluded = thumb.pageIndex in draft.excludedPagesZeroBased
+                                            val rotation = (draft.pageRotations[thumb.pageIndex] ?: 0).toFloat()
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(82.dp)
+                                                        .height(112.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .border(
+                                                            width = 2.dp,
+                                                            color = if (isExcluded) CoralError else MaterialTheme.colorScheme.primary,
+                                                            shape = RoundedCornerShape(10.dp)
+                                                        )
+                                                        .clickable { onToggleExcludePage(thumb.pageIndex) }
+                                                ) {
+                                                    Image(
+                                                        bitmap = thumb.bitmap.asImageBitmap(),
+                                                        contentDescription = "Page ${thumb.pageIndex + 1}",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .alpha(if (isExcluded) 0.28f else 1f)
+                                                            .rotate(rotation)
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(4.dp)
+                                                            .size(18.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color.White),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (isExcluded) Icons.Default.Close else Icons.Default.CheckCircle,
+                                                            contentDescription = null,
+                                                            tint = if (isExcluded) CoralError else EmeraldSuccess,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                    Surface(
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomStart)
+                                                            .padding(4.dp),
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = Color.Black.copy(alpha = 0.7f)
+                                                    ) {
+                                                        Text(
+                                                            text = "P.${thumb.pageIndex + 1}",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = Color.White,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                }
+                                                IconButton(
+                                                    onClick = { onRotatePage(thumb.pageIndex) },
+                                                    modifier = Modifier.size(26.dp)
                                                 ) {
                                                     Icon(
-                                                        Icons.Default.Bolt,
-                                                        contentDescription = null,
-                                                        tint = IndigoPrimary,
-                                                        modifier = Modifier.size(11.dp)
+                                                        Icons.Default.RotateRight,
+                                                        contentDescription = "Rotate page",
+                                                        modifier = Modifier.size(15.dp)
                                                     )
-                                                    Spacer(Modifier.width(2.dp))
-                                                    Text(
-                                                        text = "Compressed",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = IndigoPrimary
-                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. One-Click Saved Presets
+            item {
+                Column {
+                    Text("One-Click Presets", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(8.dp))
+                    PresetChipRow(
+                        presets = presets,
+                        selectedPresetId = draft.selectedPresetId,
+                        onSelectPreset = onSelectPreset,
+                        onAddPresetClick = { showSavePresetDialog = true }
+                    )
+                }
+            }
+
+            // 5. Organized Print Settings Card (Always-visible B&W/Color + Copies + 3-Tab Advanced Drawer)
+            item {
+                QuickOptionsPanel(
+                    options = draft.options,
+                    onUpdateOptions = onUpdateOptions
+                )
+            }
+
+            // 6. 5-Day Temporary Draft & Pre-Compressed Vault
+            if (savedDrafts.isNotEmpty()) {
+                item {
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.FolderSpecial,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("5-Day Saved Drafts", style = MaterialTheme.typography.titleSmall)
+                            }
+                            Text(
+                                "Instant reuse • No re-compress",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(savedDrafts, key = { it.id }) { itemDraft ->
+                                val hasPreCompressed = !itemDraft.optimizedFilePath.isNullOrBlank() &&
+                                    File(itemDraft.optimizedFilePath).exists()
+                                Card(
+                                    modifier = Modifier
+                                        .width(206.dp)
+                                        .clickable { onLoadSavedDraft(itemDraft) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = itemDraft.documentName,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            IconButton(
+                                                onClick = { onDeleteSavedDraft(itemDraft) },
+                                                modifier = Modifier.size(22.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Close,
+                                                    contentDescription = "Delete draft",
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "${itemDraft.pageCount} pg • ${FormatUtils.formatBytes(itemDraft.originalSizeBytes)} • ${itemDraft.remainingDays()}d left",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = (if (itemDraft.wasPrinted) EmeraldSuccess else AmberWarning).copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = if (itemDraft.wasPrinted) "Printed" else "Draft",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (itemDraft.wasPrinted) EmeraldSuccess else AmberWarning,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            if (hasPreCompressed) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.Bolt,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(11.dp)
+                                                        )
+                                                        Spacer(Modifier.width(2.dp))
+                                                        Text(
+                                                            text = "Cached",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -267,251 +548,51 @@ fun QuickPrintScreen(
             }
         }
 
-        // File Picker / Selected Documents Card
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                if (draft.documents.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                docPicker.launch(arrayOf("application/pdf", "image/*"))
-                            }
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        if (draft.isIngesting) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.height(10.dp))
-                            Text("Loading documents...", style = MaterialTheme.typography.bodyMedium)
-                        } else {
-                            Icon(
-                                Icons.Default.FileOpen,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(44.dp)
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Text("Tap to Pick PDF(s) or Images", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Select 1 or multiple files for instant batch queuing",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                } else {
-                    val primary = draft.primaryDocument!!
-                    val totalSize = draft.documents.sumOf { it.fileSizeBytes }
-                    val activePages = (primary.pageCount - draft.excludedPagesZeroBased.size).coerceAtLeast(1)
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (draft.documents.size == 1) primary.displayName
-                                    else "${draft.documents.size} Files Selected (${primary.displayName} +${draft.documents.size - 1})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "$activePages/${primary.pageCount} pages selected • ${FormatUtils.formatBytes(totalSize)}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Row {
-                                TextButton(onClick = { docPicker.launch(arrayOf("application/pdf", "image/*")) }) {
-                                    Text("Change")
-                                }
-                                IconButton(onClick = onClearDraft) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear")
-                                }
-                            }
-                        }
-
-                        // Compression Savings Pill
-                        val savings = draft.estimatedSavingsPercent()
-                        if (savings > 0) {
-                            Spacer(Modifier.height(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = EmeraldSuccess.copy(alpha = 0.14f)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.Compress,
-                                        contentDescription = null,
-                                        tint = EmeraldSuccess,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "Smart Optimizer: ${FormatUtils.formatBytes(totalSize)} → ~${FormatUtils.formatBytes(draft.estimatedOptimizedBytes())} (-$savings% faster Wi-Fi spool)",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = EmeraldSuccess,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-
-                        // Pre-Print Page Thumbnail Picker (Tap to exclude blank pages / Rotate 90°)
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "Tap a page to exclude blank/unwanted pages, or rotate 90°",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(8.dp))
-
-                        if (draft.isLoadingThumbnails) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                repeat(4) {
-                                    ShimmerThumbnailPlaceholder(
-                                        modifier = Modifier
-                                            .width(86.dp)
-                                            .height(118.dp)
-                                    )
-                                }
-                            }
-                        } else {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(draft.thumbnails, key = { it.pageIndex }) { thumb ->
-                                    val isExcluded = thumb.pageIndex in draft.excludedPagesZeroBased
-                                    val rotation = (draft.pageRotations[thumb.pageIndex] ?: 0).toFloat()
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(86.dp)
-                                                .height(118.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .border(
-                                                    width = 2.dp,
-                                                    color = if (isExcluded) CoralError else MaterialTheme.colorScheme.primary,
-                                                    shape = RoundedCornerShape(10.dp)
-                                                )
-                                                .clickable { onToggleExcludePage(thumb.pageIndex) }
-                                        ) {
-                                            Image(
-                                                bitmap = thumb.bitmap.asImageBitmap(),
-                                                contentDescription = "Page ${thumb.pageIndex + 1}",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .alpha(if (isExcluded) 0.30f else 1f)
-                                                    .rotate(rotation)
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(4.dp)
-                                                    .size(20.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color.White),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (isExcluded) Icons.Default.Close else Icons.Default.CheckCircle,
-                                                    contentDescription = null,
-                                                    tint = if (isExcluded) CoralError else EmeraldSuccess,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                            Surface(
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomStart)
-                                                    .padding(4.dp),
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = Color.Black.copy(alpha = 0.65f)
-                                            ) {
-                                                Text(
-                                                    text = "P.${thumb.pageIndex + 1}",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = Color.White,
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                )
-                                            }
-                                        }
-                                        IconButton(
-                                            onClick = { onRotatePage(thumb.pageIndex) },
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.RotateRight,
-                                                contentDescription = "Rotate page",
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // One-Click Saved Presets Carousel
-        item {
-            Text("One-Click Saved Presets", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            PresetChipRow(
-                presets = presets,
-                selectedPresetId = draft.selectedPresetId,
-                onSelectPreset = onSelectPreset,
-                onAddPresetClick = { showSavePresetDialog = true }
-            )
-        }
-
-        // Collapsible Quick Options Panel
-        item {
-            QuickOptionsPanel(
-                options = draft.options,
-                onUpdateOptions = onUpdateOptions
-            )
-        }
-
-        // Primary CTA Row
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onPrintOrQueue,
-                    enabled = draft.documents.isNotEmpty(),
+        // Sticky Bottom Print Action Dock (ALWAYS reachable in 1 tap!)
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            shadowElevation = 8.dp
+        ) {
+            Column {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Print, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (draft.documents.size > 1) {
-                            "Add ${draft.documents.size} Files to Background Queue"
-                        } else {
-                            "Print / Add to Queue"
-                        },
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                }
-                if (draft.documents.size == 1) {
-                    OutlinedButton(
-                        onClick = onSystemPrint,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
+                    Button(
+                        onClick = onPrintOrQueue,
+                        enabled = draft.documents.isNotEmpty(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
-                        Text("Use Android System Print Fallback")
+                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        val label = when {
+                            draft.documents.isEmpty() -> "Pick a File to Print"
+                            draft.documents.size > 1 -> "Queue ${draft.documents.size} Files (${draft.options.copies}x)"
+                            else -> {
+                                val pages = ((draft.primaryDocument?.pageCount ?: 1) - draft.excludedPagesZeroBased.size).coerceAtLeast(1)
+                                "Print $pages pg (${draft.options.copies}x • ${draft.options.colorMode.label})"
+                            }
+                        }
+                        Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (draft.documents.size == 1) {
+                        OutlinedButton(
+                            onClick = onSystemPrint,
+                            modifier = Modifier.height(50.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
+                        ) {
+                            Text("System", style = MaterialTheme.typography.labelLarge)
+                        }
                     }
                 }
             }
@@ -526,7 +607,7 @@ fun QuickPrintScreen(
                 OutlinedTextField(
                     value = newPresetName,
                     onValueChange = { newPresetName = it },
-                    label = { Text("Preset Name (e.g. Invoice B&W Fast)") },
+                    label = { Text("Preset Name (e.g. Glossy 4x6 Photo)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -547,5 +628,46 @@ fun QuickPrintScreen(
                 TextButton(onClick = { showSavePresetDialog = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun SourceActionCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.clickable { onClick() },
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp, horizontal = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
     }
 }

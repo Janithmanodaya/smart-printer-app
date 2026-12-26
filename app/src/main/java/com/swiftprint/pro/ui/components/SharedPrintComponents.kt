@@ -21,9 +21,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
@@ -267,6 +269,8 @@ fun RecoveryAlertBanner(
     onReprintPageAndContinue: (Long) -> Unit,
     onContinueManualDuplex: (Long) -> Unit,
     onFailoverToBackup: () -> Unit,
+    onCancelJob: ((Long) -> Unit)? = null,
+    onSystemPrintFallback: ((PrintJobEntity) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val status = job.statusEnum()
@@ -375,6 +379,35 @@ fun RecoveryAlertBanner(
                         Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Failover Queued Jobs to Backup Printer")
+                    }
+                }
+                if (onSystemPrintFallback != null || onCancelJob != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onSystemPrintFallback != null) {
+                            OutlinedButton(
+                                onClick = { onSystemPrintFallback(job) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("System Print", maxLines = 1)
+                            }
+                        }
+                        if (onCancelJob != null) {
+                            OutlinedButton(
+                                onClick = { onCancelJob(job.id) },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError)
+                            ) {
+                                Icon(Icons.Default.Cancel, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Cancel Job", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }

@@ -15,10 +15,12 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 class NsdPrinterDiscovery(private val context: Context) {
 
+    // Prioritize IPP & IPPS first; _pdl-datastream is only a fallback if IPP is absent.
     private val serviceTypes = listOf(
         "_ipp._tcp.",
         "_ipps._tcp.",
@@ -43,9 +45,16 @@ class NsdPrinterDiscovery(private val context: Context) {
             null
         }
 
-        val discoveredMap = ConcurrentHashMap<String, DiscoveredPrinter>()
+        // Key by IP address so IPP (631) / IPPS (443/631) ALWAYS takes priority over RAW 9100!
+        val discoveredByIp = ConcurrentHashMap<String, DiscoveredPrinter>()
         val resolveBusy = AtomicBoolean(false)
-        val pendingQueue = java.util.concurrent.ConcurrentLinkedQueue<NsdServiceInfo>()
+        val pendingQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
+
+        fun servicePriority(svcType: String): Int = when {
+            svcType.contains("_ipp._tcp") -> 3
+            svcType.contains("_ipps._tcp") -> 2
+            else -> 1
+        }
 
         fun processNextResolve() {
             val next = pendingQueue.poll() ?: return
@@ -69,28 +78,36 @@ class NsdPrinterDiscovery(private val context: Context) {
                             val host = serviceInfo.host
                             val ip = host?.hostAddress
                             if (!ip.isNullOrBlank() && (host is Inet4Address || !ip.contains(":"))) {
-                                val rpBytes = serviceInfo.attributes["rp"]
-                                val rawRp = rpBytes?.let { String(it, Charsets.UTF_8) } ?: "ipp/print"
-                                val cleanPath = if (rawRp.startsWith("/")) rawRp else "/$rawRp"
                                 val svcType = serviceInfo.serviceType ?: "_ipp._tcp."
-                                val protocol = if (svcType.contains("pdl-datastream")) {
-                                    PrintProtocol.RAW_9100
-                                } else {
-                                    PrintProtocol.AUTO_NEGOTIATE
+                                val isRawDatastream = svcType.contains("pdl-datastream", ignoreCase = true)
+                                val rpBytes = serviceInfo.attributes["rp"]
+                                val rawRp = rpBytes?.let { String(it, Charsets.UTF_8) }?.trim()
+                                    ?.takeIf { it.isNotEmpty() } ?: "ipp/print"
+                                val cleanPath = if (rawRp.startsWith("/")) rawRp else "/$rawRp"
+
+                                // Even if only _pdl-datastream resolves first, default to AUTO_NEGOTIATE on port 631
+                                // so we NEVER accidentally send IPP HTTP packets to port 9100!
+                                val port = when {
+                                    isRawDatastream -> 631
+                                    serviceInfo.port in 1..65535 && serviceInfo.port !in 9100..9109 -> serviceInfo.port
+                                    svcType.contains("_ipps._tcp") -> 443
+                                    else -> 631
                                 }
-                                val port = if (serviceInfo.port > 0) serviceInfo.port else {
-                                    if (protocol == PrintProtocol.RAW_9100) 9100 else 631
-                                }
-                                val key = "$ip:$port"
-                                discoveredMap[key] = DiscoveredPrinter(
+
+                                val candidate = DiscoveredPrinter(
                                     name = serviceInfo.serviceName.ifBlank { "Network Printer ($ip)" },
                                     hostAddress = ip,
                                     port = port,
                                     serviceType = svcType,
                                     ippPath = cleanPath,
-                                    protocol = protocol
+                                    protocol = PrintProtocol.AUTO_NEGOTIATE
                                 )
-                                trySend(discoveredMap.values.sortedBy { it.name })
+
+                                val existing = discoveredByIp[ip]
+                                if (existing == null || servicePriority(svcType) >= servicePriority(existing.serviceType)) {
+                                    discoveredByIp[ip] = candidate
+                                    trySend(discoveredByIp.values.sortedBy { it.name })
+                                }
                             }
                             processNextResolve()
                         }
@@ -116,11 +133,7 @@ class NsdPrinterDiscovery(private val context: Context) {
                 }
 
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                    val toRemove = discoveredMap.entries
-                        .filter { it.value.name == serviceInfo.serviceName }
-                        .map { it.key }
-                    toRemove.forEach { discoveredMap.remove(it) }
-                    trySend(discoveredMap.values.sortedBy { it.name })
+                    // Keep resolved IP entries stable while scanning
                 }
             }
             try {
@@ -182,11 +195,17 @@ object StaticIpValidator {
             }
         }
 
-    suspend fun probeBestPrinterPort(host: String, preferredPort: Int = 631): TcpProbeResult {
-        val primary = probeTcp(host, preferredPort)
-        if (primary.reachable) return primary
-        val fallbackPort = if (preferredPort == 631) 9100 else 631
-        val secondary = probeTcp(host, fallbackPort)
-        return if (secondary.reachable) secondary else primary
+    /**
+     * Probes safe IPP/HTTP ports ONLY (never silently swaps to Port 9100 which prints raw bytes!).
+     */
+    suspend fun probeSafeIppPort(host: String, preferredPort: Int = 631): TcpProbeResult {
+        val safePorts = listOf(preferredPort, 631, 443, 80)
+            .filter { it in 1..65535 && it !in 9100..9109 }
+            .distinct()
+        for (p in safePorts) {
+            val res = probeTcp(host, p)
+            if (res.reachable) return res
+        }
+        return TcpProbeResult(reachable = false, pingMs = -1L, openPort = 631)
     }
 }
