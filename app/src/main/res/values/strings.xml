@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SwiftPrint Pro</string>
+    <string name="channel_queue_name">Print Queue Service</string>
+    <string name="channel_queue_desc">Live background print queue progress and job status</string>
+    <string name="channel_alerts_name">Printer Recovery Alerts</string>
+    <string name="channel_alerts_desc">Paper empty, jam, cover open, and Wi-Fi recovery alerts</string>
+</resources>
