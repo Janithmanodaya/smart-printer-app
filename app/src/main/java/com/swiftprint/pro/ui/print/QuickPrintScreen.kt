@@ -3,6 +3,7 @@ package com.swiftprint.pro.ui.print
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -79,6 +80,7 @@ import com.swiftprint.pro.ui.components.FormatUtils
 import com.swiftprint.pro.ui.components.LiveFinalPrintPreviewCard
 import com.swiftprint.pro.ui.components.PresetChipRow
 import com.swiftprint.pro.ui.components.ShimmerThumbnailPlaceholder
+import com.swiftprint.pro.ui.components.TintedIconBadge
 import com.swiftprint.pro.ui.theme.AmberWarning
 import com.swiftprint.pro.ui.theme.CoralError
 import com.swiftprint.pro.ui.theme.EmeraldSuccess
@@ -273,8 +275,9 @@ fun QuickPrintScreen(
             if (draft.isIngesting || draft.documents.isNotEmpty()) {
                 item {
                     Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     ) {
                         if (draft.isIngesting) {
                             Row(
@@ -526,10 +529,12 @@ fun QuickPrintScreen(
                                     File(itemDraft.optimizedFilePath).exists()
                                 Card(
                                     modifier = Modifier
-                                        .width(206.dp)
+                                        .width(210.dp)
+                                        .clip(RoundedCornerShape(16.dp))
                                         .clickable { onLoadSavedDraft(itemDraft) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp)) {
                                         Row(
@@ -696,25 +701,20 @@ private fun SourceActionCard(
     modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = modifier.clickable { onClick() },
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable { onClick() },
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp, horizontal = 10.dp),
+                .padding(vertical = 13.dp, horizontal = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(accent.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
-            }
+            TintedIconBadge(icon = icon, accent = accent, size = 40.dp, iconSize = 20.dp, cornerRadius = 12.dp)
             Spacer(Modifier.height(8.dp))
             Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
             Text(

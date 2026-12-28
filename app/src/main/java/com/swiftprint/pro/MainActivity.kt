@@ -19,13 +19,18 @@ import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Queue
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -173,23 +178,48 @@ private fun SwiftPrintRootApp(viewModel: SwiftPrintViewModel) {
         bottomBar = {
             val navBackStackEntry by navController.currentBackStackEntryAsState()
             val currentDest = navBackStackEntry?.destination
-            NavigationBar {
-                BottomTab.entries.forEach { tab ->
-                    val selected = currentDest?.hierarchy?.any { it.route == tab.route } == true
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { navigateToTab(tab) },
-                        label = { Text(tab.label) },
-                        icon = {
-                            if (tab == BottomTab.QUEUE && activeQueue.isNotEmpty()) {
-                                BadgedBox(badge = { Badge { Text("${activeQueue.size}") } }) {
-                                    Icon(tab.icon, contentDescription = tab.label)
+            val errorCount = remember(errorLogs) { errorLogs.count { it.severity == "ERROR" } }
+            Column {
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                )
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp
+                ) {
+                    BottomTab.entries.forEach { tab ->
+                        val selected = currentDest?.hierarchy?.any { it.route == tab.route } == true
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { navigateToTab(tab) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
+                            icon = {
+                                when {
+                                    tab == BottomTab.QUEUE && activeQueue.isNotEmpty() -> {
+                                        BadgedBox(badge = { Badge { Text("${activeQueue.size}") } }) {
+                                            Icon(tab.icon, contentDescription = tab.label)
+                                        }
+                                    }
+                                    tab == BottomTab.HISTORY && errorCount > 0 -> {
+                                        BadgedBox(badge = { Badge() }) {
+                                            Icon(tab.icon, contentDescription = tab.label)
+                                        }
+                                    }
+                                    else -> {
+                                        Icon(tab.icon, contentDescription = tab.label)
+                                    }
                                 }
-                            } else {
-                                Icon(tab.icon, contentDescription = tab.label)
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }

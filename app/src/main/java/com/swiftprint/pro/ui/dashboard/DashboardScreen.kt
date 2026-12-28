@@ -1,5 +1,6 @@
 package com.swiftprint.pro.ui.dashboard
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -53,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -62,18 +65,20 @@ import androidx.compose.ui.unit.dp
 import com.swiftprint.pro.data.db.PrintJobEntity
 import com.swiftprint.pro.data.db.PrinterProfileEntity
 import com.swiftprint.pro.domain.DashboardMetrics
-import com.swiftprint.pro.domain.FaultType
 import com.swiftprint.pro.domain.JobStatus
 import com.swiftprint.pro.domain.PrinterLiveStatus
-import com.swiftprint.pro.ui.components.ActivePrintingPaperFeedAnimation
 import com.swiftprint.pro.ui.components.FormatUtils
 import com.swiftprint.pro.ui.components.InkLevelBars
 import com.swiftprint.pro.ui.components.LivePrintingPageThumbnail
+import com.swiftprint.pro.ui.components.LiveStatusPill
+import com.swiftprint.pro.ui.components.PremiumCard
 import com.swiftprint.pro.ui.components.PulsingFaultStatusPill
+import com.swiftprint.pro.ui.components.TintedIconBadge
 import com.swiftprint.pro.ui.theme.AmberWarning
 import com.swiftprint.pro.ui.theme.CoralError
 import com.swiftprint.pro.ui.theme.EmeraldSuccess
 import com.swiftprint.pro.ui.theme.IndigoPrimary
+import com.swiftprint.pro.ui.theme.VioletAccent
 
 @Composable
 fun DashboardScreen(
@@ -96,7 +101,11 @@ fun DashboardScreen(
 ) {
     val activePrinter = printers.firstOrNull { it.isDefault } ?: printers.firstOrNull()
     val liveStatus = activePrinter?.let { liveStatuses[it.id] }
-    val activeJob = activeQueue.firstOrNull { it.statusEnum().isActive || it.statusEnum() == JobStatus.PAUSED_ERROR || it.statusEnum() == JobStatus.PAUSED_MANUAL_DUPLEX }
+    val activeJob = activeQueue.firstOrNull {
+        it.statusEnum().isActive ||
+            it.statusEnum() == JobStatus.PAUSED_ERROR ||
+            it.statusEnum() == JobStatus.PAUSED_MANUAL_DUPLEX
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -105,95 +114,112 @@ fun DashboardScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header
+        // Branded Modern Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        text = "SwiftPrint Pro",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "High-Speed Business Print Command",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(Brush.linearGradient(listOf(IndigoPrimary, VioletAccent))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Print,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "SwiftPrint Pro",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "High-Speed Business Print Suite",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.clickable { onOpenPrinterManager() }
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onOpenPrinterManager() }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             Icons.Default.Add,
                             contentDescription = "Add Printer",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = "Printers",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                 }
             }
         }
 
-        // Interrupted Queue Recovery Card (after phone reboot / force-close)
+        // Interrupted Queue Recovery Card
         if (interruptedCount > 0) {
             item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = AmberWarning.copy(alpha = 0.14f))
+                PremiumCard(
+                    containerColor = AmberWarning.copy(alpha = 0.12f),
+                    borderColor = AmberWarning.copy(alpha = 0.45f),
+                    contentPadding = 14.dp
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        PulsingFaultStatusPill(
-                            label = "$interruptedCount INTERRUPTED JOB(S) SAVED",
-                            isCritical = false
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Resume Interrupted Queue",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "SwiftPrint saved your exact page checkpoint before exit. Continue without reprinting completed pages.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = onResumeInterrupted,
-                                colors = ButtonDefaults.buttonColors(containerColor = AmberWarning, contentColor = Color.Black)
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Resume Now")
-                            }
-                            OutlinedButton(onClick = onDismissInterrupted) {
-                                Text("Later")
-                            }
+                    PulsingFaultStatusPill(
+                        label = "$interruptedCount INTERRUPTED JOB(S) SAVED",
+                        isCritical = false
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text("Resume Interrupted Queue", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Exact page checkpoint saved before exit. Continue without reprinting completed pages.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onResumeInterrupted,
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberWarning, contentColor = Color.Black),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Resume Now")
+                        }
+                        OutlinedButton(onClick = onDismissInterrupted, shape = RoundedCornerShape(12.dp)) {
+                            Text("Later")
                         }
                     }
                 }
             }
         }
 
-        // Live Printer Status Card + Ink Levels
+        // Flagship Live Printer Status Hero Card + CMYK Ink Gauges + 1-Tap Switcher
         item {
-            LivePrinterStatusCard(
+            LivePrinterHeroCard(
                 activePrinter = activePrinter,
                 allPrinters = printers,
                 liveStatuses = liveStatuses,
@@ -205,40 +231,42 @@ fun DashboardScreen(
             )
         }
 
-        // Active Job Banner
+        // Active Printing Job Live Banner (with live page thumbnail!)
         if (activeJob != null) {
             item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenQueueTab() },
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
+                val previewPath = activeJob.optimizedFilePath?.takeIf { it.isNotBlank() } ?: activeJob.cachedFilePath
+                val isPrintingNow = activeJob.statusEnum() == JobStatus.PRINTING
+                PremiumCard(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                    contentPadding = 14.dp,
+                    onClick = onOpenQueueTab
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val previewPath = activeJob.optimizedFilePath?.takeIf { it.isNotBlank() } ?: activeJob.cachedFilePath
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         LivePrintingPageThumbnail(
                             pdfFilePath = previewPath,
                             currentPageZeroBased = activeJob.lastConfirmedPage.coerceIn(0, (activeJob.totalPages - 1).coerceAtLeast(0)),
                             totalPages = activeJob.totalPages,
-                            isActivelyPrinting = activeJob.statusEnum() == JobStatus.PRINTING,
+                            isActivelyPrinting = isPrintingNow,
                             width = 52.dp,
                             height = 72.dp
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
+                            LiveStatusPill(
+                                label = activeJob.statusEnum().label.uppercase(),
+                                dotColor = if (isPrintingNow) EmeraldSuccess else AmberWarning
+                            )
+                            Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "${activeJob.statusEnum().label}: ${activeJob.documentName}",
+                                text = activeJob.documentName,
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Printing Page ${(activeJob.lastConfirmedPage + 1).coerceAtMost(activeJob.totalPages)} of ${activeJob.totalPages} • ${activeJob.progressPercent}%",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "Page ${(activeJob.lastConfirmedPage + 1).coerceAtMost(activeJob.totalPages)} of ${activeJob.totalPages} • ${activeJob.progressPercent}%",
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.height(6.dp))
@@ -246,8 +274,8 @@ fun DashboardScreen(
                                 progress = { activeJob.progressPercent / 100f },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(4.dp)),
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(50)),
                                 strokeCap = StrokeCap.Round
                             )
                         }
@@ -256,12 +284,9 @@ fun DashboardScreen(
             }
         }
 
-        // Quick Actions Row
+        // Bento Quick Actions Row
         item {
-            Text(
-                text = "Quick Actions",
-                style = MaterialTheme.typography.titleMedium
-            )
+            Text("Quick Actions", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -270,7 +295,7 @@ fun DashboardScreen(
                 QuickActionTile(
                     icon = Icons.Default.PictureAsPdf,
                     title = "Print PDF",
-                    subtitle = "1-Tap Preset",
+                    subtitle = "1-Tap Studio",
                     accent = IndigoPrimary,
                     onClick = onQuickPrintPdf,
                     modifier = Modifier.weight(1f)
@@ -285,8 +310,8 @@ fun DashboardScreen(
                 )
                 QuickActionTile(
                     icon = Icons.Default.Layers,
-                    title = "Batch Queue",
-                    subtitle = "${metrics.queueDepth} in queue",
+                    title = "Print Queue",
+                    subtitle = "${metrics.queueDepth} active",
                     accent = AmberWarning,
                     onClick = onBatchQueueClick,
                     modifier = Modifier.weight(1f)
@@ -294,177 +319,156 @@ fun DashboardScreen(
             }
         }
 
-        // Business Analytics KPIs
+        // Business Analytics KPI Row
         item {
-            Text(
-                text = "Business Analytics",
-                style = MaterialTheme.typography.titleMedium
-            )
+            Text("Business Analytics", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 KpiMetricCard(
+                    icon = Icons.Default.Description,
                     title = "Today's Pages",
                     value = "${metrics.todayPages}",
-                    caption = "Month: ${metrics.monthPages}",
+                    caption = "Month total: ${metrics.monthPages}",
                     accent = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f)
                 )
                 KpiMetricCard(
+                    icon = Icons.Default.Layers,
                     title = "Queue Depth",
                     value = "${metrics.queueDepth}",
-                    caption = "Auto-Recovered: ${metrics.faultsRecovered}",
+                    caption = "Recovered: ${metrics.faultsRecovered}",
                     accent = EmeraldSuccess,
                     modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(10.dp))
 
-            // Color vs B&W Breakdown Card
             val totalMonth = (metrics.monthColorPages + metrics.monthBwPages).coerceAtLeast(1)
             val colorPct = ((metrics.monthColorPages * 100) / totalMonth).coerceIn(0, 100)
             val bwPct = 100 - colorPct
 
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Color vs. B&W Breakdown (Month)", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = if (metrics.monthPages == 0) "No prints yet" else "$colorPct% Color • $bwPct% B&W",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { if (metrics.monthPages == 0) 0f else colorPct / 100f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = IndigoPrimary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        strokeCap = StrokeCap.Round
+            PremiumCard(contentPadding = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Color vs. B&W Split", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = if (metrics.monthPages == 0) "No prints yet" else "$colorPct% Color • $bwPct% B&W",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            "Color: ${metrics.monthColorPages} pgs",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = IndigoPrimary
-                        )
-                        Text(
-                            "B&W: ${metrics.monthBwPages} pgs",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { if (metrics.monthPages == 0) 0f else colorPct / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(9.dp)
+                        .clip(RoundedCornerShape(50)),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    strokeCap = StrokeCap.Round
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "Color: ${metrics.monthColorPages} pgs",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "B&W: ${metrics.monthBwPages} pgs",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
 
-        // Cost & Revenue Estimator Card
+        // Flagship Cost & Shop Revenue Estimator Card
         item {
             val todayProfit = (metrics.todayRevenue - metrics.todayCost).coerceAtLeast(0.0)
             val monthProfit = (metrics.monthRevenue - metrics.monthCost).coerceAtLeast(0.0)
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            PremiumCard(contentPadding = 16.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TintedIconBadge(
+                            icon = Icons.Default.TrendingUp,
+                            accent = EmeraldSuccess,
+                            size = 34.dp,
+                            iconSize = 18.dp,
+                            cornerRadius = 10.dp
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Cost & Shop Revenue", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Live margin tracker (${metrics.currencySymbol})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onEditPricingClick() }
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.TrendingUp,
-                                contentDescription = null,
-                                tint = EmeraldSuccess,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Cost & Shop Revenue",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.clickable { onEditPricingClick() }
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Default.Edit,
-                                    contentDescription = "Edit printing rates",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "Edit Rates",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("TODAY", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                text = FormatUtils.formatMoney(metrics.todayRevenue, metrics.currencySymbol),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = EmeraldSuccess
+                            Icon(
+                                Icons.Default.Edit,
+                                contentDescription = "Edit printing rates",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(14.dp)
                             )
+                            Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Cost: ${FormatUtils.formatMoney(metrics.todayCost, metrics.currencySymbol)}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "Net: ${FormatUtils.formatMoney(todayProfit, metrics.currencySymbol)}",
+                                text = "Edit Rates",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = IndigoPrimary
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("THIS MONTH", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                text = FormatUtils.formatMoney(metrics.monthRevenue, metrics.currencySymbol),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = EmeraldSuccess
-                            )
-                            Text(
-                                text = "Cost: ${FormatUtils.formatMoney(metrics.monthCost, metrics.currencySymbol)}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "Net: ${FormatUtils.formatMoney(monthProfit, metrics.currencySymbol)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = IndigoPrimary
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FinanceStatBox(
+                        period = "TODAY",
+                        revenue = FormatUtils.formatMoney(metrics.todayRevenue, metrics.currencySymbol),
+                        cost = FormatUtils.formatMoney(metrics.todayCost, metrics.currencySymbol),
+                        net = FormatUtils.formatMoney(todayProfit, metrics.currencySymbol),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FinanceStatBox(
+                        period = "THIS MONTH",
+                        revenue = FormatUtils.formatMoney(metrics.monthRevenue, metrics.currencySymbol),
+                        cost = FormatUtils.formatMoney(metrics.monthCost, metrics.currencySymbol),
+                        net = FormatUtils.formatMoney(monthProfit, metrics.currencySymbol),
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
@@ -472,7 +476,36 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun LivePrinterStatusCard(
+private fun FinanceStatBox(
+    period: String,
+    revenue: String,
+    cost: String,
+    net: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(period, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+            Text(revenue, style = MaterialTheme.typography.titleLarge, color = EmeraldSuccess)
+            Spacer(Modifier.height(4.dp))
+            Text("Cost: $cost", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Net: $net",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun LivePrinterHeroCard(
     activePrinter: PrinterProfileEntity?,
     allPrinters: List<PrinterProfileEntity>,
     liveStatuses: Map<Long, PrinterLiveStatus>,
@@ -485,32 +518,36 @@ private fun LivePrinterStatusCard(
     var switcherExpanded by remember { mutableStateOf(false) }
 
     Card(
-        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         if (activePrinter == null) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
+                    .padding(22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(
-                    Icons.Default.Print,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(40.dp)
+                TintedIconBadge(
+                    icon = Icons.Default.Print,
+                    accent = MaterialTheme.colorScheme.primary,
+                    size = 56.dp,
+                    iconSize = 28.dp,
+                    cornerRadius = 16.dp
                 )
-                Spacer(Modifier.height(8.dp))
-                Text("No Wi-Fi Printer Connected", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(12.dp))
+                Text("Connect Your First Printer", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "Scan your Wi-Fi network or enter a Static IP for Epson EcoTank, Canon, HP, or Brother.",
+                    "Auto-scan Wi-Fi or add a Static IP for Epson EcoTank, Canon PIXMA, HP, or Brother.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = onAddPrinter) {
+                Spacer(Modifier.height(14.dp))
+                Button(onClick = onAddPrinter, shape = RoundedCornerShape(12.dp)) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Discover or Add Printer")
@@ -518,31 +555,35 @@ private fun LivePrinterStatusCard(
             }
         } else {
             val isOnline = liveStatus?.isOnline == true
-            val hasFault = liveStatus != null && liveStatus.faultType != FaultType.NONE && isOnline
             val dotColor = if (isOnline) EmeraldSuccess else CoralError
+            val accentBrush = if (isOnline) {
+                Brush.horizontalGradient(listOf(IndigoPrimary, EmeraldSuccess))
+            } else {
+                Brush.horizontalGradient(listOf(CoralError, AmberWarning))
+            }
 
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { if (allPrinters.size > 1) switcherExpanded = true }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
+            Column {
+                // Sleek 3dp status accent gradient bar at the top edge
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.5.dp)
+                        .background(accentBrush)
+                )
+
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            Column(
                                 modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column {
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { if (allPrinters.isNotEmpty()) switcherExpanded = true }
+                                    .padding(vertical = 2.dp)
+                            ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = activePrinter.name,
@@ -554,160 +595,169 @@ private fun LivePrinterStatusCard(
                                         Icon(Icons.Default.ArrowDropDown, contentDescription = "Switch printer")
                                     }
                                 }
-                                val pingLabel = if (isOnline && (liveStatus?.pingMs ?: -1) > 0) {
-                                    "${liveStatus?.stateLabel} • ${liveStatus?.pingMs} ms"
-                                } else {
-                                    liveStatus?.stateLabel ?: "Tap refresh to probe"
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val statusText = when {
+                                        isOnline && (liveStatus?.pingMs ?: -1L) > 0L -> "${liveStatus?.stateLabel} • ${liveStatus?.pingMs} ms"
+                                        isOnline -> liveStatus?.stateLabel ?: "Online"
+                                        else -> "Offline"
+                                    }
+                                    LiveStatusPill(label = statusText, dotColor = dotColor)
+                                    Text(
+                                        text = "${activePrinter.ipAddress}:${activePrinter.port}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                Text(
-                                    text = "${activePrinter.ipAddress}:${activePrinter.port} • $pingLabel",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
-                        }
 
-                        DropdownMenu(
-                            expanded = switcherExpanded,
-                            onDismissRequest = { switcherExpanded = false }
-                        ) {
-                            allPrinters.forEach { p ->
-                                val pOnline = liveStatuses[p.id]?.isOnline == true
-                                val pPing = liveStatuses[p.id]?.pingMs ?: -1L
+                            DropdownMenu(
+                                expanded = switcherExpanded,
+                                onDismissRequest = { switcherExpanded = false }
+                            ) {
+                                allPrinters.forEach { p ->
+                                    val pOnline = liveStatuses[p.id]?.isOnline == true
+                                    val pPing = liveStatuses[p.id]?.pingMs ?: -1L
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(9.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (pOnline) EmeraldSuccess else CoralError)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Column {
+                                                    Text(p.name, fontWeight = if (p.isDefault) FontWeight.Bold else FontWeight.Normal)
+                                                    val st = if (pOnline && pPing > 0) "Online • $pPing ms" else if (pOnline) "Online" else "Offline"
+                                                    Text("${p.ipAddress} • $st", style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            switcherExpanded = false
+                                            onSelectPrinter(p.id)
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(9.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (pOnline) EmeraldSuccess else CoralError)
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Column {
-                                                Text(p.name, fontWeight = if (p.isDefault) FontWeight.Bold else FontWeight.Normal)
-                                                val stateTxt = if (pOnline && pPing > 0) "Online • $pPing ms" else if (pOnline) "Online" else "Offline"
-                                                Text("${p.ipAddress} • $stateTxt", style = MaterialTheme.typography.labelMedium)
-                                            }
+                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Connect Another Printer", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                                         }
                                     },
                                     onClick = {
                                         switcherExpanded = false
-                                        onSelectPrinter(p.id)
+                                        onAddPrinter()
                                     }
                                 )
                             }
-                            DropdownMenuItem(
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Connect Another Printer", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                                    }
-                                },
-                                onClick = {
-                                    switcherExpanded = false
-                                    onAddPrinter()
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)
+                        ) {
+                            IconButton(onClick = onRefresh, enabled = !isPolling, modifier = Modifier.size(40.dp)) {
+                                if (isPolling) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Refresh printers", modifier = Modifier.size(20.dp))
                                 }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    InkLevelBars(supplies = liveStatus?.inkLevels ?: emptyList())
+
+                    // Seamless 1-Tap Saved Printers Switcher Strip
+                    Spacer(Modifier.height(14.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(allPrinters, key = { it.id }) { p ->
+                            val pOnline = liveStatuses[p.id]?.isOnline == true
+                            val selected = p.id == activePrinter.id
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { onSelectPrinter(p.id) },
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                border = if (!selected) BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)) else null
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (pOnline) EmeraldSuccess else CoralError)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = p.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        item(key = "add_another_printer") {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { onAddPrinter() },
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = "Add printer",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = "Add Printer",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (liveStatus?.totalHardwarePages != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Hardware Lifetime Counter: ${liveStatus.totalHardwarePages} pages",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    }
-
-                    IconButton(onClick = onRefresh, enabled = !isPolling) {
-                        if (isPolling) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh printer status")
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-                InkLevelBars(supplies = liveStatus?.inkLevels ?: emptyList())
-
-                // Seamless 1-Tap Multi-Printer Switcher Strip (with Live Green / Red Online Dots!)
-                Spacer(Modifier.height(14.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(allPrinters, key = { it.id }) { p ->
-                        val pOnline = liveStatuses[p.id]?.isOnline == true
-                        val selected = p.id == activePrinter.id
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { onSelectPrinter(p.id) },
-                            shape = RoundedCornerShape(50),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (pOnline) EmeraldSuccess else CoralError)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = p.name,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                    item(key = "add_another_printer") {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { onAddPrinter() },
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Default.Add,
-                                    contentDescription = "Add printer",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(Modifier.width(3.dp))
-                                Text(
-                                    text = "Add Printer",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (liveStatus?.totalHardwarePages != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Shield,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Printer Hardware Counter: ${liveStatus.totalHardwarePages} lifetime pages",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
@@ -724,53 +774,50 @@ private fun QuickActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        modifier = modifier.clickable { onClick() },
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    PremiumCard(
+        modifier = modifier,
+        cornerRadius = 18.dp,
+        contentPadding = 13.dp,
+        onClick = onClick
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(accent.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        TintedIconBadge(icon = icon, accent = accent, size = 38.dp, iconSize = 20.dp, cornerRadius = 11.dp)
+        Spacer(Modifier.height(10.dp))
+        Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
 @Composable
 private fun KpiMetricCard(
+    icon: ImageVector,
     title: String,
     value: String,
     caption: String,
     accent: Color,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    PremiumCard(
         modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        cornerRadius = 18.dp,
+        contentPadding = 14.dp
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(4.dp))
-            Text(value, style = MaterialTheme.typography.headlineMedium, color = accent)
-            Spacer(Modifier.height(2.dp))
-            Text(caption, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(icon, contentDescription = null, tint = accent.copy(alpha = 0.75f), modifier = Modifier.size(16.dp))
         }
+        Spacer(Modifier.height(6.dp))
+        Text(value, style = MaterialTheme.typography.headlineMedium, color = accent)
+        Spacer(Modifier.height(2.dp))
+        Text(caption, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

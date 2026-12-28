@@ -1,5 +1,6 @@
 package com.swiftprint.pro.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -191,32 +192,36 @@ fun PresetChipRow(
             val selected = preset.id == selectedPresetId
             Surface(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable { onSelectPreset(preset) },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = if (selected) {
                     MaterialTheme.colorScheme.primary
                 } else {
-                    MaterialTheme.colorScheme.surfaceVariant
+                    MaterialTheme.colorScheme.surface
                 },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                ),
                 tonalElevation = if (selected) 3.dp else 0.dp
             ) {
                 Row(
-                    modifier = Modifier.padding(start = 12.dp, end = if (onEditPreset != null) 6.dp else 12.dp, top = 8.dp, bottom = 8.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = if (onEditPreset != null) 8.dp else 12.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = FormatUtils.presetIcon(preset.iconKey),
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
-                        tint = if (selected) Color.White else MaterialTheme.colorScheme.primary
+                        tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.width(8.dp))
                     Column {
                         Text(
                             text = preset.name,
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -225,19 +230,19 @@ fun PresetChipRow(
                         Text(
                             text = "${opts.colorMode.label} • $mediaShort • ${opts.copies}x",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
                     }
                     if (onEditPreset != null) {
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (selected) Color.White.copy(alpha = 0.22f)
-                                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                                    if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f)
+                                    else MaterialTheme.colorScheme.surfaceVariant
                                 )
                                 .clickable { onEditPreset(preset) },
                             contentAlignment = Alignment.Center
@@ -246,7 +251,7 @@ fun PresetChipRow(
                                 imageVector = Icons.Default.Edit,
                                 contentDescription = "Edit preset ${preset.name}",
                                 modifier = Modifier.size(14.dp),
-                                tint = if (selected) Color.White else MaterialTheme.colorScheme.primary
+                                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
                             )
                         }
                     }

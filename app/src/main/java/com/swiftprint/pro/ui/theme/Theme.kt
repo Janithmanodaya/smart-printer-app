@@ -9,11 +9,11 @@ import androidx.compose.ui.graphics.Color
 
 private val DarkColorScheme = darkColorScheme(
     primary = IndigoLight,
-    onPrimary = Color.White,
+    onPrimary = Color(0xFF0B1120),
     primaryContainer = IndigoContainerDark,
     onPrimaryContainer = Color(0xFFE0E7FF),
-    secondary = EmeraldSuccess,
-    onSecondary = Color.White,
+    secondary = EmeraldBright,
+    onSecondary = Color(0xFF022C22),
     secondaryContainer = EmeraldContainerDark,
     onSecondaryContainer = Color(0xFFD1FAE5),
     tertiary = AmberWarning,
@@ -21,14 +21,14 @@ private val DarkColorScheme = darkColorScheme(
     error = CoralError,
     onError = Color.White,
     errorContainer = CoralContainerDark,
-    onErrorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFFFFE4E6),
     background = SlateDarkBg,
     onBackground = SlateTextPrimaryDark,
     surface = SlateDarkSurface,
     onSurface = SlateTextPrimaryDark,
     surfaceVariant = SlateDarkSurfaceVariant,
     onSurfaceVariant = SlateTextSecondaryDark,
-    outline = Color(0xFF475569)
+    outline = SlateDarkOutline
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -45,14 +45,14 @@ private val LightColorScheme = lightColorScheme(
     error = CoralError,
     onError = Color.White,
     errorContainer = CoralContainerLight,
-    onErrorContainer = Color(0xFF7F1D1D),
+    onErrorContainer = Color(0xFF881337),
     background = SlateLightBg,
     onBackground = SlateTextPrimaryLight,
     surface = SlateLightSurface,
     onSurface = SlateTextPrimaryLight,
     surfaceVariant = SlateLightSurfaceVariant,
     onSurfaceVariant = SlateTextSecondaryLight,
-    outline = Color(0xFFCBD5E1)
+    outline = SlateLightOutline
 )
 
 @Composable

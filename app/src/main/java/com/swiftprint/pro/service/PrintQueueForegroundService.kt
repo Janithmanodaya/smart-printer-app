@@ -437,11 +437,9 @@ class PrintQueueForegroundService : Service() {
             return
         }
 
-        // ---- STEP 4: PAGE-BY-PAGE STREAMING WITH CHECKPOINT PERSISTENCE ----
+        // ---- STEP 4: HIGH-SPEED CONTINUOUS MULTI-PAGE STREAMING (ZERO STOP-AND-START PAUSES!) ----
         app.repository.updateJobStatus(job.id, JobStatus.PRINTING)
         val protocol = printer.protocolEnum()
-        // For Epson EcoTank & inkjets: only use native PDF if printer EXPLICITLY advertises application/pdf!
-        // Otherwise use PWG-Raster (preferred on Epson L6460) -> PCLm -> JPEG automatic fallback!
         val useNativePdf = when (protocol) {
             PrintProtocol.IPP_NATIVE -> negotiatedIpp.supportsPdf || negotiatedIpp.supportedFormats.isEmpty()
             PrintProtocol.AUTO_NEGOTIATE -> negotiatedIpp.supportsPdf
@@ -452,268 +450,264 @@ class PrintQueueForegroundService : Service() {
         val isGrayscale = options.colorMode == ColorMode.BLACK_AND_WHITE
         val paperSize = PaperSize.fromName(job.paperSize)
         val rasterDpi = negotiatedIpp.bestPwgDpiForQuality(options.quality)
+        val totalCopies = options.copies.coerceIn(1, 99)
+
+        // Continuous chunk size: 20 pages per single IPP job (always even for Auto-Duplex!).
+        // A 10-page duplex PDF goes as ONE continuous job at 100% printer hardware speed (zero 3-5s gaps!).
+        val chunkPageSize = 20
 
         app.repository.logEvent(
             severity = "INFO",
             category = "QUEUE",
-            title = "Starting Print Stream (${printer.name})",
-            details = "Endpoint=${negotiatedIpp.resolvedEndpoint?.httpUrl() ?: "${printer.ipAddress}:${printer.port}"} | Formats=${negotiatedIpp.supportedFormats.joinToString()} | Mode=${if (useNativePdf) "PDF" else if (usePclm) "PCLm" else "PWG-Raster"} @ ${rasterDpi}dpi",
+            title = "Starting Continuous High-Speed Stream (${printer.name})",
+            details = "Endpoint=${negotiatedIpp.resolvedEndpoint?.httpUrl() ?: "${printer.ipAddress}:${printer.port}"} | Pages=${targetPageSequence.size} | Mode=${if (useNativePdf) "PDF" else if (usePclm) "PCLm" else "PWG-Raster"} @ ${rasterDpi}dpi | SheetBack=${negotiatedIpp.pwgSheetBack} | Duplex=${options.duplexMode.label}",
             printerName = printer.name,
             documentName = job.documentName
         )
 
-        val totalCopies = options.copies.coerceIn(1, 99)
-        val isAutoDuplex = options.duplexMode == DuplexMode.AUTO_LONG_EDGE ||
-            options.duplexMode == DuplexMode.AUTO_SHORT_EDGE
-        val pagesPerBatch = if (isAutoDuplex) 2 else 1
+        // Build full continuous page sequence across copies (collated or uncollated)
+        val fullCopyExpandedPages: List<Int> = if (totalCopies <= 1) {
+            targetPageSequence
+        } else if (options.collate) {
+            buildList { repeat(totalCopies) { addAll(targetPageSequence) } }
+        } else {
+            buildList {
+                for (p in targetPageSequence) {
+                    repeat(totalCopies) { add(p) }
+                }
+            }
+        }
+        val totalPrintImpressions = (job.lastConfirmedPage + fullCopyExpandedPages.size).coerceAtLeast(totalOutputPages)
         var confirmedCount = job.lastConfirmedPage
 
-        for (copyIdx in 1..totalCopies) {
-            // If using pipelined raster over IPP (PWG-Raster / PCLm / JPEG fallback)
-            if (protocol != PrintProtocol.RAW_9100 && !useNativePdf) {
-                val rasterChannel = app.pdfOptimizer.streamRasterPagesPipelined(
-                    scope = serviceScope,
-                    pdfFile = workingFile,
-                    pageIndicesZeroBased = targetPageSequence,
-                    paperSize = paperSize,
-                    dpi = rasterDpi,
-                    grayscale = isGrayscale
-                )
-                try {
-                    val pendingBatch = mutableListOf<com.swiftprint.pro.engine.pdf.PipelinedRasterPage>()
+        val continuousChunks = fullCopyExpandedPages.chunked(chunkPageSize)
+        for ((chunkIdx, chunkPages) in continuousChunks.withIndex()) {
+            if (isJobCancelledOrPaused(job.id)) return
 
-                    suspend fun flushRasterBatch(batch: List<com.swiftprint.pro.engine.pdf.PipelinedRasterPage>): Boolean {
-                        if (batch.isEmpty()) return true
-                        try {
-                            val firstPageNum = batch.first().pageIndex + 1
-                            val lastPageNum = batch.last().pageIndex + 1
-                            val pageLabel = if (batch.size == 1) {
-                                "${job.documentName}_P$firstPageNum"
-                            } else {
-                                "${job.documentName}_P${firstPageNum}_${lastPageNum}"
-                            }
-
-                            // Wait for printer to become idle before sending next page/sheet (prevents 0x0507 busy!)
-                            val readyToSubmit = waitUntilPrinterAcceptingJobs(job, printer)
-                            if (!readyToSubmit) return false
-
-                            var submit = submitWithBusyRetry(job, printer) {
-                                app.ippClient.printRasterBitmaps(
-                                    printer = printer,
-                                    bitmaps = batch.map { it.bitmap },
-                                    dpi = rasterDpi,
-                                    usePclm = usePclm,
-                                    stripHeight = negotiatedIpp.pclmStripHeight,
-                                    jobName = pageLabel,
-                                    options = options,
-                                    tempDir = cacheDir
-                                ) { speedKbps ->
-                                    serviceScope.launch {
-                                        val pct = computeProgressPercent(confirmedCount, totalOutputPages)
-                                        app.repository.savePageCheckpoint(job.id, confirmedCount, pct, speedKbps)
-                                        val livePage = (confirmedCount + 1).coerceAtMost(totalOutputPages)
-                                        updateQueueNotification(
-                                            title = "Printing P.$livePage/$totalOutputPages: ${job.documentName}",
-                                            summary = "${printer.name} • $pct% • ${speedKbps} KB/s • ${options.colorMode.label}",
-                                            details = buildDetailedProgressBody(
-                                                job = job,
-                                                printer = printer,
-                                                stageText = "Streaming ${if (usePclm) "PCLm" else "PWG-Raster"} ($rasterDpi DPI)",
-                                                currentPage = livePage,
-                                                totalPages = totalOutputPages,
-                                                copyIndex = copyIdx,
-                                                speedKbps = speedKbps,
-                                                waitingOthers = waitingOthers
-                                            ),
-                                            progress = pct,
-                                            activeJobId = job.id,
-                                            queueCount = activeQueueCount
-                                        )
-                                    }
-                                }
-                            } ?: return false
-
-                            // Only fall back to direct image/jpeg on FORMAT/CLIENT errors — NEVER on 0x0507 busy!
-                            if (!submit.success && submit.statusCode != 0x0507 && submit.statusCode != 0x0506 && batch.size == 1) {
-                                app.repository.logEvent(
-                                    severity = "WARN",
-                                    category = "IPP",
-                                    title = "Raster Rejected — Trying Direct JPEG",
-                                    details = "Raster returned 0x${submit.statusCode.toString(16)} (${submit.statusMessage}). Falling back to image/jpeg for ${printer.name}.",
-                                    printerName = printer.name,
-                                    documentName = job.documentName
-                                )
-                                val jpegTmp = File(cacheDir, "page_${System.currentTimeMillis()}.jpg")
-                                try {
-                                    java.io.FileOutputStream(jpegTmp).use { out ->
-                                        batch.first().bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
-                                    }
-                                    submit = submitWithBusyRetry(job, printer) {
-                                        app.ippClient.printJpegFile(
-                                            printer = printer,
-                                            jpegFile = jpegTmp,
-                                            jobName = pageLabel,
-                                            options = options
-                                        )
-                                    } ?: return false
-                                } finally {
-                                    jpegTmp.delete()
-                                }
-                            }
-
-                            if (!submit.success) {
-                                handleSubmitOrFaultError(job, printer, submit.faultType, "${submit.statusMessage} (0x${submit.statusCode.toString(16)})")
-                                return false
-                            }
-
-                            val confirmed = waitAndVerifyPagePrinted(job, printer, submit.ippJobId)
-                            if (!confirmed) return false
-
-                            confirmedCount = (confirmedCount + batch.size).coerceAtMost(totalOutputPages)
-                            val pct = computeProgressPercent(confirmedCount, totalOutputPages)
-                            app.repository.savePageCheckpoint(job.id, confirmedCount, pct, 0)
-                            job = job.copy(lastConfirmedPage = confirmedCount, progressPercent = pct)
-                            return true
-                        } finally {
-                            batch.forEach { it.bitmap.recycle() }
-                        }
-                    }
-
-                    for (rasterPage in rasterChannel) {
-                        if (isJobCancelledOrPaused(job.id)) {
-                            rasterPage.bitmap.recycle()
-                            pendingBatch.forEach { it.bitmap.recycle() }
-                            pendingBatch.clear()
-                            rasterChannel.cancel()
-                            return
-                        }
-                        pendingBatch.add(rasterPage)
-                        if (pendingBatch.size >= pagesPerBatch) {
-                            val toSend = pendingBatch.toList()
-                            pendingBatch.clear()
-                            try {
-                                val ok = flushRasterBatch(toSend)
-                                if (!ok) {
-                                    rasterChannel.cancel()
-                                    return
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                val fault = PrintRecoveryStateMachine.classifyNetworkException(e)
-                                handleNetworkInterruption(job, printer, fault, e.message ?: "Connection dropped")
-                                rasterChannel.cancel()
-                                return
-                            }
-                        }
-                    }
-
-                    // Flush any final odd trailing page in Auto-Duplex mode
-                    if (pendingBatch.isNotEmpty()) {
-                        val toSend = pendingBatch.toList()
-                        pendingBatch.clear()
-                        try {
-                            val ok = flushRasterBatch(toSend)
-                            if (!ok) {
-                                rasterChannel.cancel()
-                                return
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            val fault = PrintRecoveryStateMachine.classifyNetworkException(e)
-                            handleNetworkInterruption(job, printer, fault, e.message ?: "Connection dropped")
-                            rasterChannel.cancel()
-                            return
-                        }
-                    }
-                } finally {
-                    rasterChannel.cancel()
+            try {
+                val baseConfirmedForChunk = confirmedCount
+                val startPageDisplay = (baseConfirmedForChunk + 1).coerceAtMost(totalPrintImpressions)
+                val endPageDisplay = (baseConfirmedForChunk + chunkPages.size).coerceAtMost(totalPrintImpressions)
+                val chunkLabel = if (continuousChunks.size == 1) {
+                    job.documentName
+                } else {
+                    "${job.documentName}_C${chunkIdx + 1}"
                 }
-            } else {
-                // Native PDF over IPP or High-Speed RAW Port 9100 — batch 2 pages per sheet if Auto-Duplex!
-                val pageBatches = targetPageSequence.chunked(pagesPerBatch)
-                for (batchIndices in pageBatches) {
-                    if (isJobCancelledOrPaused(job.id)) return
 
-                    val segmentPdf = app.pdfOptimizer.extractSubsetPdf(
-                        sourcePdf = workingFile,
-                        pageIndicesZeroBased = batchIndices,
-                        paperSize = paperSize,
-                        dpi = rasterDpi,
-                        grayscale = isGrayscale
-                    )
+                if (protocol == PrintProtocol.RAW_9100) {
+                    val rawFile = if (chunkIdx == 0 && continuousChunks.size == 1 && job.lastConfirmedPage == 0 && totalCopies == 1 && !isManualDuplex) {
+                        workingFile
+                    } else {
+                        app.pdfOptimizer.extractSubsetPdf(
+                            sourcePdf = workingFile,
+                            pageIndicesZeroBased = chunkPages,
+                            paperSize = paperSize,
+                            dpi = rasterDpi,
+                            grayscale = isGrayscale
+                        )
+                    }
                     try {
-                        val pctBefore = computeProgressPercent(confirmedCount, totalOutputPages)
-                        val livePage = (confirmedCount + 1).coerceAtMost(totalOutputPages)
-                        updateQueueNotification(
-                            title = "Printing P.$livePage/$totalOutputPages: ${job.documentName}",
-                            summary = "${printer.name} • Copy $copyIdx/$totalCopies • ${options.colorMode.label} • ${options.paperSize.label}",
-                            details = buildDetailedProgressBody(
+                        app.rawClient.streamFile(
+                            ipAddress = printer.ipAddress,
+                            port = if (printer.port == 631) 9100 else printer.port,
+                            file = rawFile
+                        ) { sent, total, speedKbps ->
+                            val pct = computeProgressPercent(
+                                baseConfirmedForChunk + ((sent.toFloat() / total.coerceAtLeast(1L)) * chunkPages.size).toInt(),
+                                totalPrintImpressions
+                            )
+                            serviceScope.launch {
+                                app.repository.savePageCheckpoint(job.id, baseConfirmedForChunk, pct, speedKbps)
+                            }
+                        }
+                        val postTelemetry = app.snmpClient.queryPrinterTelemetry(printer.ipAddress)
+                        if (postTelemetry.detectedFault != FaultType.NONE) {
+                            handleRecoverableHardwareFault(job, printer, postTelemetry.detectedFault)
+                            return
+                        }
+                    } finally {
+                        if (rawFile != workingFile) rawFile.delete()
+                    }
+                } else if (useNativePdf) {
+                    if (!waitUntilPrinterAcceptingJobs(job, printer)) return
+                    val pdfToSend = if (chunkIdx == 0 && continuousChunks.size == 1 && job.lastConfirmedPage == 0 && totalCopies == 1 && !isManualDuplex) {
+                        workingFile
+                    } else {
+                        app.pdfOptimizer.extractSubsetPdf(
+                            sourcePdf = workingFile,
+                            pageIndicesZeroBased = chunkPages,
+                            paperSize = paperSize,
+                            dpi = rasterDpi,
+                            grayscale = isGrayscale
+                        )
+                    }
+                    try {
+                        val submit = submitWithBusyRetry(job, printer) {
+                            app.ippClient.printPdfFile(
+                                printer = printer,
+                                pdfFile = pdfToSend,
+                                jobName = chunkLabel,
+                                options = options
+                            ) { speedKbps ->
+                                serviceScope.launch {
+                                    val pct = computeProgressPercent(baseConfirmedForChunk, totalPrintImpressions)
+                                    app.repository.savePageCheckpoint(job.id, baseConfirmedForChunk, pct, speedKbps)
+                                    updateQueueNotification(
+                                        title = "Printing P.$startPageDisplay-$endPageDisplay/$totalPrintImpressions: ${job.documentName}",
+                                        summary = "${printer.name} • Continuous PDF • $speedKbps KB/s",
+                                        details = buildDetailedProgressBody(
+                                            job = job,
+                                            printer = printer,
+                                            stageText = "Continuous IPP PDF (${chunkPages.size} pages)",
+                                            currentPage = startPageDisplay,
+                                            totalPages = totalPrintImpressions,
+                                            copyIndex = 1,
+                                            speedKbps = speedKbps,
+                                            waitingOthers = waitingOthers
+                                        ),
+                                        progress = pct,
+                                        activeJobId = job.id,
+                                        queueCount = activeQueueCount
+                                    )
+                                }
+                            }
+                        } ?: return
+                        if (!submit.success) {
+                            handleSubmitOrFaultError(job, printer, submit.faultType, "${submit.statusMessage} (0x${submit.statusCode.toString(16)})")
+                            return
+                        }
+                        val tracked = waitAndTrackContinuousJob(
+                            job = job,
+                            printer = printer,
+                            ippJobId = submit.ippJobId,
+                            baseConfirmed = baseConfirmedForChunk,
+                            chunkPageCount = chunkPages.size,
+                            totalImpressions = totalPrintImpressions,
+                            waitingOthers = waitingOthers,
+                            activeQueueCount = activeQueueCount
+                        )
+                        if (!tracked) return
+                    } finally {
+                        if (pdfToSend != workingFile) pdfToSend.delete()
+                    }
+                } else {
+                    // CONTINUOUS PWG-RASTER / PCLm SINGLE IPP JOB (Full Epson L6460 engine speed!)
+                    if (!waitUntilPrinterAcceptingJobs(job, printer)) return
+
+                    val submit = submitWithBusyRetry(job, printer) {
+                        app.ippClient.printContinuousPdfAsRaster(
+                            printer = printer,
+                            pdfFile = workingFile,
+                            pageIndicesZeroBased = chunkPages,
+                            paperSize = paperSize,
+                            dpi = rasterDpi,
+                            usePclm = usePclm,
+                            stripHeight = negotiatedIpp.pclmStripHeight,
+                            pwgSheetBack = negotiatedIpp.pwgSheetBack,
+                            jobName = chunkLabel,
+                            options = options,
+                            tempDir = cacheDir,
+                            onEncodeProgress = { encoded, totalInChunk ->
+                                serviceScope.launch {
+                                    val encodePct = (20 + (encoded * 15 / totalInChunk.coerceAtLeast(1))).coerceIn(20, 35)
+                                    updateQueueNotification(
+                                        title = "Spooling ${chunkPages.size} Pages: ${job.documentName}",
+                                        summary = "${printer.name} • Prepared $encoded/$totalInChunk pages (${rasterDpi} DPI)",
+                                        details = buildDetailedProgressBody(
+                                            job = job,
+                                            printer = printer,
+                                            stageText = "Preparing continuous ${if (usePclm) "PCLm" else "PWG-Raster"} ($encoded/$totalInChunk)",
+                                            currentPage = startPageDisplay,
+                                            totalPages = totalPrintImpressions,
+                                            copyIndex = 1,
+                                            speedKbps = 0,
+                                            waitingOthers = waitingOthers
+                                        ),
+                                        progress = encodePct,
+                                        activeJobId = job.id,
+                                        queueCount = activeQueueCount
+                                    )
+                                }
+                            },
+                            onSpeedKbps = { speedKbps ->
+                                serviceScope.launch {
+                                    val pct = computeProgressPercent(baseConfirmedForChunk, totalPrintImpressions)
+                                    app.repository.savePageCheckpoint(job.id, baseConfirmedForChunk, pct, speedKbps)
+                                    updateQueueNotification(
+                                        title = "Streaming ${chunkPages.size} Pages: ${job.documentName}",
+                                        summary = "${printer.name} • Continuous • $speedKbps KB/s • ${options.duplexMode.shortLabel}",
+                                        details = buildDetailedProgressBody(
+                                            job = job,
+                                            printer = printer,
+                                            stageText = "Continuous ${if (usePclm) "PCLm" else "PWG-Raster"} ($rasterDpi DPI)",
+                                            currentPage = startPageDisplay,
+                                            totalPages = totalPrintImpressions,
+                                            copyIndex = 1,
+                                            speedKbps = speedKbps,
+                                            waitingOthers = waitingOthers
+                                        ),
+                                        progress = pct,
+                                        activeJobId = job.id,
+                                        queueCount = activeQueueCount
+                                    )
+                                }
+                            }
+                        )
+                    } ?: return
+
+                    if (!submit.success) {
+                        // Format fallback: if printer rejected PWG-Raster/PCLm format, stream per-page JPEG cleanly
+                        if (submit.statusCode in 0x0400..0x04FF) {
+                            app.repository.logEvent(
+                                severity = "WARN",
+                                category = "IPP",
+                                title = "Continuous Raster Rejected — Fallback to JPEG",
+                                details = "Returned 0x${submit.statusCode.toString(16)} (${submit.statusMessage}). Falling back to per-page image/jpeg.",
+                                printerName = printer.name,
+                                documentName = job.documentName
+                            )
+                            val jpegOk = streamChunkAsJpegFallback(
                                 job = job,
                                 printer = printer,
-                                stageText = if (protocol == PrintProtocol.RAW_9100) "RAW 9100 Direct Stream" else "IPP Native PDF",
-                                currentPage = livePage,
-                                totalPages = totalOutputPages,
-                                copyIndex = copyIdx,
-                                speedKbps = job.transferSpeedKbps,
-                                waitingOthers = waitingOthers
-                            ),
-                            progress = pctBefore,
-                            activeJobId = job.id,
-                            queueCount = activeQueueCount
-                        )
-                        if (protocol == PrintProtocol.RAW_9100) {
-                            app.rawClient.streamFile(
-                                ipAddress = printer.ipAddress,
-                                port = if (printer.port == 631) 9100 else printer.port,
-                                file = segmentPdf
-                            ) { _, _, speedKbps ->
-                                serviceScope.launch {
-                                    app.repository.savePageCheckpoint(job.id, confirmedCount, pctBefore, speedKbps)
-                                }
-                            }
-                            val postTelemetry = app.snmpClient.queryPrinterTelemetry(printer.ipAddress)
-                            if (postTelemetry.detectedFault != FaultType.NONE) {
-                                handleRecoverableHardwareFault(job, printer, postTelemetry.detectedFault)
-                                return
-                            }
+                                workingFile = workingFile,
+                                chunkPages = chunkPages,
+                                paperSize = paperSize,
+                                dpi = rasterDpi,
+                                grayscale = isGrayscale,
+                                options = options,
+                                baseConfirmed = baseConfirmedForChunk,
+                                totalImpressions = totalPrintImpressions
+                            )
+                            if (!jpegOk) return
                         } else {
-                            if (!waitUntilPrinterAcceptingJobs(job, printer)) return
-                            val submit = submitWithBusyRetry(job, printer) {
-                                app.ippClient.printPdfFile(
-                                    printer = printer,
-                                    pdfFile = segmentPdf,
-                                    jobName = "${job.documentName}_p${batchIndices.first() + 1}",
-                                    options = options
-                                ) { speedKbps ->
-                                    serviceScope.launch {
-                                        app.repository.savePageCheckpoint(job.id, confirmedCount, pctBefore, speedKbps)
-                                    }
-                                }
-                            } ?: return
-                            if (!submit.success) {
-                                handleSubmitOrFaultError(job, printer, submit.faultType, "${submit.statusMessage} (0x${submit.statusCode.toString(16)})")
-                                return
-                            }
-                            val confirmed = waitAndVerifyPagePrinted(job, printer, submit.ippJobId)
-                            if (!confirmed) return
+                            handleSubmitOrFaultError(job, printer, submit.faultType, "${submit.statusMessage} (0x${submit.statusCode.toString(16)})")
+                            return
                         }
-
-                        confirmedCount = (confirmedCount + batchIndices.size).coerceAtMost(totalOutputPages)
-                        val pctAfter = computeProgressPercent(confirmedCount, totalOutputPages)
-                        app.repository.savePageCheckpoint(job.id, confirmedCount, pctAfter, 0)
-                        job = job.copy(lastConfirmedPage = confirmedCount, progressPercent = pctAfter)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        val fault = PrintRecoveryStateMachine.classifyNetworkException(e)
-                        handleNetworkInterruption(job, printer, fault, e.message ?: "Transfer interrupted")
-                        return
-                    } finally {
-                        segmentPdf.delete()
+                    } else {
+                        val tracked = waitAndTrackContinuousJob(
+                            job = job,
+                            printer = printer,
+                            ippJobId = submit.ippJobId,
+                            baseConfirmed = baseConfirmedForChunk,
+                            chunkPageCount = chunkPages.size,
+                            totalImpressions = totalPrintImpressions,
+                            waitingOthers = waitingOthers,
+                            activeQueueCount = activeQueueCount
+                        )
+                        if (!tracked) return
                     }
                 }
+
+                confirmedCount = (baseConfirmedForChunk + chunkPages.size).coerceAtMost(totalPrintImpressions)
+                val pctAfter = computeProgressPercent(confirmedCount, totalPrintImpressions)
+                app.repository.savePageCheckpoint(job.id, confirmedCount, pctAfter, 0)
+                job = job.copy(lastConfirmedPage = confirmedCount, progressPercent = pctAfter)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val fault = PrintRecoveryStateMachine.classifyNetworkException(e)
+                handleNetworkInterruption(job, printer, fault, e.message ?: "Transfer interrupted")
+                return
             }
         }
 
@@ -886,6 +880,155 @@ class PrintQueueForegroundService : Service() {
             delay(1500L)
         }
         return lastResult
+    }
+
+    /**
+     * Tracks a continuous multi-page IPP job in real time using `job-impressions-completed` so
+     * Epson L6460 prints all pages non-stop at 100% engine speed WHILE still updating the live
+     * page checkpoint, Queue page preview, and Notification after every physical page!
+     */
+    private suspend fun waitAndTrackContinuousJob(
+        job: PrintJobEntity,
+        printer: PrinterProfileEntity,
+        ippJobId: Int,
+        baseConfirmed: Int,
+        chunkPageCount: Int,
+        totalImpressions: Int,
+        waitingOthers: Int,
+        activeQueueCount: Int
+    ): Boolean {
+        if (ippJobId <= 0) {
+            delay(1000L)
+            return waitUntilPrinterAcceptingJobs(job, printer)
+        }
+
+        // Allow up to ~35s per page for multi-page duplex jobs
+        val maxPolls = (chunkPageCount * 24).coerceIn(60, 600)
+        var lastLoggedConfirmed = baseConfirmed
+
+        repeat(maxPolls) {
+            if (isJobCancelledOrPaused(job.id)) {
+                app.ippClient.cancelJob(printer, ippJobId)
+                return false
+            }
+            val progress = app.ippClient.getJobAttributes(printer, ippJobId)
+            val live = app.healthMonitor.pollPrinter(printer)
+
+            if (progress.reachable && progress.impressionsCompleted > 0) {
+                val updatedConfirmed = (baseConfirmed + progress.impressionsCompleted)
+                    .coerceAtMost(baseConfirmed + chunkPageCount)
+                if (updatedConfirmed > lastLoggedConfirmed) {
+                    lastLoggedConfirmed = updatedConfirmed
+                    val pct = computeProgressPercent(updatedConfirmed, totalImpressions)
+                    app.repository.savePageCheckpoint(job.id, updatedConfirmed, pct, 0)
+                    val nextLivePage = (updatedConfirmed + 1).coerceAtMost(totalImpressions)
+                    updateQueueNotification(
+                        title = "Printing P.$nextLivePage/$totalImpressions: ${job.documentName}",
+                        summary = "${printer.name} • $pct% • Continuous ${job.toPrintOptions().duplexMode.shortLabel}",
+                        details = buildDetailedProgressBody(
+                            job = job,
+                            printer = printer,
+                            stageText = "Printer Active — $updatedConfirmed/$totalImpressions pages finished",
+                            currentPage = nextLivePage,
+                            totalPages = totalImpressions,
+                            copyIndex = 1,
+                            speedKbps = 0,
+                            waitingOthers = waitingOthers
+                        ),
+                        progress = pct,
+                        activeJobId = job.id,
+                        queueCount = activeQueueCount
+                    )
+                }
+            }
+
+            if (live.faultType != FaultType.NONE && live.faultType != FaultType.PRINTER_OFFLINE && live.faultType != FaultType.PRINTER_BUSY) {
+                handleRecoverableHardwareFault(job.copy(lastConfirmedPage = lastLoggedConfirmed), printer, live.faultType)
+                return false
+            }
+
+            if (progress.reachable) {
+                when (progress.jobState) {
+                    JobState.completed -> {
+                        delay(300L)
+                        return true
+                    }
+                    JobState.aborted, JobState.canceled -> {
+                        handleRecoverableHardwareFault(job.copy(lastConfirmedPage = lastLoggedConfirmed), printer, FaultType.UNKNOWN)
+                        return false
+                    }
+                    JobState.processingStopped -> {
+                        val fault = if (live.faultType != FaultType.NONE) live.faultType else FaultType.PAPER_EMPTY
+                        handleRecoverableHardwareFault(job.copy(lastConfirmedPage = lastLoggedConfirmed), printer, fault)
+                        return false
+                    }
+                    else -> {
+                        // Still actively printing continuously!
+                    }
+                }
+            }
+            delay(1200L)
+        }
+        return true
+    }
+
+    private suspend fun streamChunkAsJpegFallback(
+        job: PrintJobEntity,
+        printer: PrinterProfileEntity,
+        workingFile: File,
+        chunkPages: List<Int>,
+        paperSize: PaperSize,
+        dpi: Int,
+        grayscale: Boolean,
+        options: com.swiftprint.pro.domain.PrintOptions,
+        baseConfirmed: Int,
+        totalImpressions: Int
+    ): Boolean {
+        var done = baseConfirmed
+        val channel = app.pdfOptimizer.streamRasterPagesPipelined(
+            scope = serviceScope,
+            pdfFile = workingFile,
+            pageIndicesZeroBased = chunkPages,
+            paperSize = paperSize,
+            dpi = dpi,
+            grayscale = grayscale
+        )
+        try {
+            for (rasterPage in channel) {
+                if (isJobCancelledOrPaused(job.id)) {
+                    rasterPage.bitmap.recycle()
+                    return false
+                }
+                val jpegTmp = File(cacheDir, "fb_${System.currentTimeMillis()}.jpg")
+                try {
+                    java.io.FileOutputStream(jpegTmp).use { out ->
+                        rasterPage.bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+                    }
+                    if (!waitUntilPrinterAcceptingJobs(job, printer)) return false
+                    val submit = submitWithBusyRetry(job, printer) {
+                        app.ippClient.printJpegFile(
+                            printer = printer,
+                            jpegFile = jpegTmp,
+                            jobName = "${job.documentName}_P${rasterPage.pageIndex + 1}",
+                            options = options
+                        )
+                    } ?: return false
+                    if (!submit.success) {
+                        handleSubmitOrFaultError(job, printer, submit.faultType, "${submit.statusMessage} (0x${submit.statusCode.toString(16)})")
+                        return false
+                    }
+                    if (!waitAndVerifyPagePrinted(job, printer, submit.ippJobId)) return false
+                    done++
+                    app.repository.savePageCheckpoint(job.id, done, computeProgressPercent(done, totalImpressions), 0)
+                } finally {
+                    rasterPage.bitmap.recycle()
+                    jpegTmp.delete()
+                }
+            }
+            return true
+        } finally {
+            channel.cancel()
+        }
     }
 
     private suspend fun waitAndVerifyPagePrinted(

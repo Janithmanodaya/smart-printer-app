@@ -1,6 +1,7 @@
 package com.swiftprint.pro.ui.print
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,9 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import com.swiftprint.pro.ui.components.SegmentedPillTabs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -76,8 +76,9 @@ fun QuickOptionsPanel(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             // Instant 1-Tap Essential Controls (Always visible!)
@@ -108,7 +109,7 @@ fun QuickOptionsPanel(
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                 )
                             }
@@ -190,29 +191,14 @@ fun QuickOptionsPanel(
                 )
             }
 
-            // Categorized 3-Tab Options Drawer
+            // Categorized 3-Tab Pill Options Drawer
             AnimatedVisibility(visible = expanded) {
-                Column(modifier = Modifier.padding(top = 10.dp)) {
-                    TabRow(
-                        selectedTabIndex = activeTab,
-                        containerColor = Color.Transparent
-                    ) {
-                        Tab(
-                            selected = activeTab == 0,
-                            onClick = { activeTab = 0 },
-                            text = { Text("Paper & Ink", maxLines = 1) }
-                        )
-                        Tab(
-                            selected = activeTab == 1,
-                            onClick = { activeTab = 1 },
-                            text = { Text("Layout & Photo", maxLines = 1) }
-                        )
-                        Tab(
-                            selected = activeTab == 2,
-                            onClick = { activeTab = 2 },
-                            text = { Text("Speed & Stamp", maxLines = 1) }
-                        )
-                    }
+                Column(modifier = Modifier.padding(top = 12.dp)) {
+                    SegmentedPillTabs(
+                        tabs = listOf("Paper & Ink", "Layout & Photo", "Speed & Stamp"),
+                        selectedIndex = activeTab,
+                        onSelect = { activeTab = it }
+                    )
 
                     Spacer(Modifier.height(12.dp))
 

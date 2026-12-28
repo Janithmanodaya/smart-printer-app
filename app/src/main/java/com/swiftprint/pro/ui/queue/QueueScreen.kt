@@ -1,7 +1,9 @@
 package com.swiftprint.pro.ui.queue
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
@@ -49,8 +52,10 @@ import com.swiftprint.pro.domain.JobStatus
 import com.swiftprint.pro.ui.components.ActivePrintingPaperFeedAnimation
 import com.swiftprint.pro.ui.components.FormatUtils
 import com.swiftprint.pro.ui.components.LivePrintingPageThumbnail
+import com.swiftprint.pro.ui.components.LiveStatusPill
 import com.swiftprint.pro.ui.components.OptimizationProgressRing
 import com.swiftprint.pro.ui.components.RecoveryAlertBanner
+import com.swiftprint.pro.ui.components.TintedIconBadge
 import com.swiftprint.pro.ui.theme.AmberWarning
 import com.swiftprint.pro.ui.theme.CoralError
 import com.swiftprint.pro.ui.theme.EmeraldSuccess
@@ -141,8 +146,9 @@ fun QueueScreen(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                 ) {
                     Column(
                         modifier = Modifier
@@ -150,16 +156,18 @@ fun QueueScreen(
                             .padding(32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(
-                            Icons.Default.Queue,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                            modifier = Modifier.size(48.dp)
+                        TintedIconBadge(
+                            icon = Icons.Default.Queue,
+                            accent = MaterialTheme.colorScheme.primary,
+                            size = 60.dp,
+                            iconSize = 30.dp,
+                            cornerRadius = 18.dp
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(14.dp))
                         Text("Print Queue is Clear", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            "Add unlimited PDFs or glossy photos from Quick Print or Share from WhatsApp/Gmail — SwiftPrint prints continuously in the background.",
+                            "Add PDFs or glossy photos from Quick Print or Share directly from WhatsApp/Gmail — SwiftPrint prints continuously in the background.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -230,11 +238,19 @@ private fun ActivePrintingJobCard(
     val activePageIndex = job.lastConfirmedPage.coerceIn(0, (job.totalPages - 1).coerceAtLeast(0))
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.5.dp)
+                    .background(Brush.horizontalGradient(listOf(IndigoPrimary, EmeraldSuccess)))
+            )
+            Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (status == JobStatus.OPTIMIZING) {
                     OptimizationProgressRing(progressPercent = job.progressPercent, size = 66.dp)
@@ -250,23 +266,15 @@ private fun ActivePrintingJobCard(
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = (if (status == JobStatus.PRINTING) EmeraldSuccess else IndigoPrimary).copy(alpha = 0.16f)
-                    ) {
-                        Text(
-                            text = if (status == JobStatus.PRINTING) {
-                                "PRINTING PAGE ${activePageIndex + 1} OF ${job.totalPages}"
-                            } else {
-                                status.label.uppercase()
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (status == JobStatus.PRINTING) EmeraldSuccess else MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(5.dp))
+                    LiveStatusPill(
+                        label = if (status == JobStatus.PRINTING) {
+                            "PRINTING PAGE ${activePageIndex + 1} OF ${job.totalPages}"
+                        } else {
+                            status.label.uppercase()
+                        },
+                        dotColor = if (status == JobStatus.PRINTING) EmeraldSuccess else IndigoPrimary
+                    )
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         text = job.documentName,
                         style = MaterialTheme.typography.titleMedium,
@@ -336,6 +344,7 @@ private fun ActivePrintingJobCard(
                     Text("Cancel")
                 }
             }
+            }
         }
     }
 }
@@ -357,8 +366,9 @@ private fun WaitingJobCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(

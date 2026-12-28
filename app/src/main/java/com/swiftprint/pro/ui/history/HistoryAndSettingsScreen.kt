@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,8 +57,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -81,6 +80,7 @@ import com.swiftprint.pro.data.db.PrinterProfileEntity
 import com.swiftprint.pro.data.prefs.BusinessSettings
 import com.swiftprint.pro.domain.PrinterLiveStatus
 import com.swiftprint.pro.ui.components.FormatUtils
+import com.swiftprint.pro.ui.components.SegmentedPillTabs
 import com.swiftprint.pro.ui.components.formatRateField
 import com.swiftprint.pro.ui.components.sanitizeDecimalInput
 import com.swiftprint.pro.ui.theme.AmberWarning
@@ -127,25 +127,20 @@ fun HistoryAndSettingsScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp)) {
-            Text("History, Errors & Settings", style = MaterialTheme.typography.headlineMedium)
-        }
-
-        TabRow(selectedTabIndex = selectedTab) {
-            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("History", maxLines = 1) })
-            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Printers", maxLines = 1) })
-            Tab(
-                selected = selectedTab == 2,
-                onClick = { selectedTab = 2 },
-                text = {
-                    Text(
-                        if (errCount > 0) "Errors ($errCount)" else "Errors",
-                        maxLines = 1,
-                        color = if (errCount > 0 && selectedTab != 2) CoralError else MaterialTheme.colorScheme.onSurface
-                    )
-                }
+        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
+            Text("History & Settings", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(10.dp))
+            SegmentedPillTabs(
+                tabs = listOf(
+                    "History",
+                    "Printers",
+                    if (errCount > 0) "Errors ($errCount)" else "Errors",
+                    "Settings"
+                ),
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it },
+                alertIndices = if (errCount > 0) setOf(2) else emptySet()
             )
-            Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Settings", maxLines = 1) })
         }
 
         when (selectedTab) {
@@ -264,8 +259,9 @@ private fun AuditLogTab(
         items(filtered, key = { it.id }) { entry ->
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
             ) {
                 Row(
                     modifier = Modifier.padding(12.dp),
@@ -350,8 +346,9 @@ private fun PrintersManagerTab(
             val pingMs = live?.pingMs ?: -1L
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -539,8 +536,9 @@ private fun ErrorLogTab(
             }
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(
@@ -625,8 +623,9 @@ private fun BusinessSettingsTab(
         // Background Working Mode (Unrestricted Battery / Foreground Keep-Alive)
         item {
             Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -673,8 +672,9 @@ private fun BusinessSettingsTab(
         // Business Cost & Revenue Pricing
         item {
             Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Cost & Shop Revenue Rates", style = MaterialTheme.typography.titleSmall)
@@ -756,8 +756,9 @@ private fun BusinessSettingsTab(
         // Smart Automation, Recovery & 5-Day Drafts
         item {
             Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Smart Recovery & Optimization", style = MaterialTheme.typography.titleSmall)
